@@ -1,0 +1,658 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Graphical user interface (tkinter)."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import os
+import queue
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from . import __version__
+from .b2s_file import ApplyResult, ManualPosition, process_b2s
+from .config import Settings
+from .editor import PositionEditor
+from .scanner import DmdDeviceIni, Kind, TableEntry, find_tables, scan_tables
+from .strings import error_text, t
+
+GREEN = "#c6efce"
+RED = "#ffc7ce"
+GREY = "#e4e4e4"
+GREY_TEXT = "#7a7a7a"
+WHITE = "#ffffff"
+
+CHECKED_MARK = "☑"
+UNCHECKED_MARK = "☐"
+DISABLED_MARK = "—"
+
+ASPECTS = [(4.0, "aspect_4"), (3.0, "aspect_3"), (8.0, "aspect_8")]
+
+COLUMNS = ("check", "table", "path", "rom", "status")
+
+
+def _max_workers() -> int:
+    return max(1, min((os.cpu_count() or 2) - 1, 6))
+
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.settings = Settings.load()
+
+        self.entries: dict[str, TableEntry] = {}  # tree item id -> entry
+        self.checked: dict[str, bool] = {}
+        self.status_override: dict[str, str] = {}
+        self.scanned_dir = ""
+        self.scanned_with_ini = False
+        self.events: queue.Queue = queue.Queue()
+        self.stop_event = threading.Event()
+        self.worker: threading.Thread | None = None
+        # True from the start of a background operation until the UI has
+        # processed its end (the thread itself ends slightly earlier)
+        self.running = False
+        self.sort_state: tuple[str, bool] = ("table", False)
+
+        self._build()
+        self._refresh_summary()
+        self._update_view_button()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(100, self._poll_events)
+
+    ###########################################################################
+    # Layout
+
+    def _build(self) -> None:
+        root = self.root
+        root.title(f"{t('app_title')}  v{__version__}")
+        root.geometry("1250x740")
+        root.minsize(900, 540)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(3, weight=1)
+
+        style = ttk.Style(root)
+        style.configure("Treeview", rowheight=22)
+
+        # Settings
+        cfg = ttk.LabelFrame(root, text=t("settings"), padding=8)
+        cfg.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        cfg.columnconfigure(1, weight=1)
+
+        self.ini_var = tk.StringVar(value=self.settings.ini_path)
+        self.dir_var = tk.StringVar(value=self.settings.tables_dir)
+        ttk.Label(cfg, text=t("ini_path")).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=2)
+        self.ini_entry = ttk.Entry(cfg, textvariable=self.ini_var)
+        self.ini_entry.grid(row=0, column=1, sticky="ew", pady=2)
+        self.ini_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_ini)
+        self.ini_btn.grid(row=0, column=2, padx=(6, 0), pady=2)
+        self.ini_clear_btn = ttk.Button(cfg, text=t("clear"), command=lambda: self.ini_var.set(""))
+        self.ini_clear_btn.grid(row=0, column=3, padx=(6, 0), pady=2)
+        ttk.Label(cfg, text=t("tables_dir")).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=2)
+        self.dir_entry = ttk.Entry(cfg, textvariable=self.dir_var)
+        self.dir_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        self.dir_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_dir)
+        self.dir_btn.grid(row=1, column=2, padx=(6, 0), pady=2)
+
+        opts = ttk.Frame(cfg)
+        opts.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(opts, text=t("aspect")).pack(side="left")
+        current = next((i for i, (v, _) in enumerate(ASPECTS) if v == self.settings.aspect_ratio), 0)
+        self.aspect_combo = ttk.Combobox(opts, state="readonly", width=26, values=[t(key) for _, key in ASPECTS])
+        self.aspect_combo.current(current)
+        self.aspect_combo.pack(side="left", padx=(6, 18))
+        self.backup_var = tk.BooleanVar(value=self.settings.backup)
+        self.backup_check = ttk.Checkbutton(opts, text=t("backup"), variable=self.backup_var)
+        self.backup_check.pack(side="left")
+
+        # Actions
+        actions = ttk.Frame(root, padding=(8, 4))
+        actions.grid(row=1, column=0, sticky="ew")
+        self.scan_btn = ttk.Button(actions, text=t("scan"), command=self._scan)
+        self.scan_btn.pack(side="left")
+        self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply)
+        self.apply_btn.pack(side="left", padx=(6, 0))
+        self.cancel_btn = ttk.Button(actions, text=t("cancel"), command=self._cancel, state="disabled")
+        self.cancel_btn.pack(side="left", padx=(6, 0))
+        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
+        self.view_btn = ttk.Button(actions, text=t("view_position"), command=self._view_selected)
+        self.view_btn.pack(side="left")
+        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
+        self.all_btn = ttk.Button(actions, text=t("select_all"), command=lambda: self._check_many("all"))
+        self.all_btn.pack(side="left")
+        self.none_btn = ttk.Button(actions, text=t("select_none"), command=lambda: self._check_many("none"))
+        self.none_btn.pack(side="left", padx=(6, 0))
+        self.cand_btn = ttk.Button(actions, text=t("select_candidates"), command=lambda: self._check_many("candidates"))
+        self.cand_btn.pack(side="left", padx=(6, 0))
+        self.summary_label = ttk.Label(actions)
+        self.summary_label.pack(side="right")
+
+        # Progress
+        prog = ttk.Frame(root, padding=(8, 0))
+        prog.grid(row=2, column=0, sticky="ew")
+        prog.columnconfigure(1, weight=1)
+        self.progress = ttk.Progressbar(prog, mode="determinate", length=260)
+        self.progress.grid(row=0, column=0, sticky="w")
+        self.progress_label = ttk.Label(prog, text=t("ready"))
+        self.progress_label.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+
+        # Table list
+        frame = ttk.Frame(root, padding=(8, 6))
+        frame.grid(row=3, column=0, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(frame, columns=COLUMNS, show="headings", selectmode="extended")
+        for col in COLUMNS:
+            self.tree.heading(col, text=t(f"col_{col}"), command=lambda c=col: self._sort(c))
+        self.tree.column("check", width=40, minwidth=40, stretch=False, anchor="center")
+        self.tree.column("table", width=420, minwidth=180)
+        self.tree.column("path", width=260, minwidth=80)
+        self.tree.column("rom", width=100, minwidth=70)
+        self.tree.column("status", width=380, minwidth=160)
+        self.tree.tag_configure("checked", background=GREEN)
+        self.tree.tag_configure("displays", background=RED)
+        self.tree.tag_configure("disabled", background=GREY, foreground=GREY_TEXT)
+        self.tree.tag_configure("normal", background=WHITE)
+        vsb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.bind("<Button-1>", self._on_click)
+        self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<space>", self._on_space)
+        self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_view_button())
+        if sys.platform == "darwin":
+            self.tree.bind("<Button-2>", self._on_right_click)
+
+        self.menu = tk.Menu(root, tearoff=False)
+        self.menu.add_command(label=t("menu_view"), command=self._view_selected)
+        self.menu.add_command(label=t("menu_open_folder"), command=self._open_folder_selected)
+
+        # Legend
+        legend = ttk.LabelFrame(root, text=t("legend"), padding=(8, 4))
+        legend.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 4))
+        for i, (color, key) in enumerate(((GREEN, "legend_green"), (WHITE, "legend_white"),
+                                          (RED, "legend_red"), (GREY, "legend_grey"))):
+            cell = ttk.Frame(legend)
+            cell.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 24), pady=1)
+            tk.Label(cell, width=3, background=color, relief="solid", borderwidth=1).pack(side="left")
+            ttk.Label(cell, text=t(key)).pack(side="left", padx=(6, 0))
+        ttk.Label(root, text=t("hint"), foreground="#555555").grid(row=5, column=0, sticky="w", padx=10, pady=(0, 8))
+
+    ###########################################################################
+    # Settings
+
+    def _browse_ini(self) -> None:
+        initial = self.ini_var.get()
+        path = filedialog.askopenfilename(
+            parent=self.root, title=t("ini_path"),
+            initialdir=os.path.dirname(initial) if initial else None,
+            initialfile="DmdDevice.ini",
+            filetypes=[(t("filetype_ini"), "*.ini"), (t("filetype_all"), "*.*")])
+        if path:
+            self.ini_var.set(os.path.normpath(path))
+            self._save_settings()
+
+    def _browse_dir(self) -> None:
+        path = filedialog.askdirectory(parent=self.root, title=t("tables_dir"),
+                                       initialdir=self.dir_var.get() or None, mustexist=True)
+        if path:
+            self.dir_var.set(os.path.normpath(path))
+            self._save_settings()
+
+    def _aspect_ratio(self) -> float:
+        return ASPECTS[max(self.aspect_combo.current(), 0)][0]
+
+    def _save_settings(self) -> None:
+        self.settings.ini_path = self.ini_var.get().strip()
+        self.settings.tables_dir = self.dir_var.get().strip()
+        self.settings.aspect_ratio = self._aspect_ratio()
+        self.settings.backup = bool(self.backup_var.get())
+        try:
+            self.settings.save()
+        except OSError:
+            pass  # settings are a convenience: never block the work
+
+    ###########################################################################
+    # Rows
+
+    def _manual(self, e: TableEntry) -> ManualPosition | None:
+        return self.settings.get_manual(e.b2s_path) if e.b2s_path else None
+
+    def _status_text(self, iid: str) -> str:
+        if iid in self.status_override:
+            return self.status_override[iid]
+        e = self.entries[iid]
+        kind = e.kind
+        if kind is Kind.NO_B2S:
+            return t("status_no_b2s")
+        if kind is Kind.B2S_ERROR:
+            code, _, detail = (e.b2s.error or "").partition(":")
+            return t("status_b2s_error", error=error_text(code, detail))
+        if kind is Kind.NO_DMD_IMAGE:
+            return t("status_no_dmd_image")
+        parts = []
+        if kind is Kind.HAS_DISPLAYS:
+            parts.append(t("status_has_displays"))
+        if e.ini_section:
+            parts.append(t("status_candidate", section=e.ini_section))
+        elif kind is not Kind.HAS_DISPLAYS:
+            if e.rom is None:
+                parts.append(t("status_no_rom"))
+            else:
+                parts.append(t("status_other") if self.scanned_with_ini else t("status_other_no_ini"))
+        manual = self._manual(e)
+        if manual is not None:
+            r = manual.rect
+            parts.append(t("status_manual", x=r.x, y=r.y, w=r.w, h=r.h))
+        return " · ".join(parts)
+
+    def _rel_path(self, e: TableEntry) -> str:
+        """Folder of the table, relative to the scanned folder ('.' for the
+        scanned folder itself)."""
+        folder = os.path.dirname(e.vpx_path)
+        try:
+            return os.path.relpath(folder, self.scanned_dir) if self.scanned_dir else folder
+        except ValueError:  # another drive
+            return folder
+
+    def _render_row(self, iid: str) -> None:
+        e = self.entries[iid]
+        if not e.selectable:
+            mark, tag = DISABLED_MARK, "disabled"
+        elif self.checked.get(iid):
+            mark, tag = CHECKED_MARK, "checked"
+        elif e.b2s.has_displays:
+            mark, tag = UNCHECKED_MARK, "displays"
+        else:
+            mark, tag = UNCHECKED_MARK, "normal"
+        self.tree.item(iid, values=(mark, e.name, self._rel_path(e), e.rom or "—", self._status_text(iid)), tags=(tag,))
+
+    def _populate(self, entries: list[TableEntry]) -> None:
+        self.tree.delete(*self.tree.get_children())
+        self.entries.clear()
+        self.checked.clear()
+        self.status_override.clear()
+        for i, e in enumerate(entries):
+            iid = f"t{i}"
+            self.entries[iid] = e
+            # A table with a manual position is meant to be modified
+            self.checked[iid] = e.selected_by_default or (e.selectable and self._manual(e) is not None)
+            self.tree.insert("", "end", iid=iid)
+            self._render_row(iid)
+        self._sort(self.sort_state[0], keep=True)
+        self._refresh_summary()
+        self._update_view_button()
+
+    def _toggle(self, iids) -> None:
+        if self._busy():
+            return
+        for iid in iids:
+            if iid in self.entries and self.entries[iid].selectable:
+                self.checked[iid] = not self.checked.get(iid, False)
+                self._render_row(iid)
+        self._refresh_summary()
+
+    def _check_many(self, which: str) -> None:
+        if self._busy():
+            return
+        for iid, e in self.entries.items():
+            if not e.selectable:
+                continue
+            if which == "all":
+                self.checked[iid] = True
+            elif which == "none":
+                self.checked[iid] = False
+            else:
+                self.checked[iid] = e.kind is Kind.CANDIDATE
+            self._render_row(iid)
+        self._refresh_summary()
+
+    def _refresh_summary(self) -> None:
+        checked = sum(1 for iid, v in self.checked.items() if v and self.entries[iid].selectable)
+        manual = sum(1 for e in self.entries.values() if self._manual(e) is not None)
+        self.summary_label.configure(text=t("summary", total=len(self.entries), checked=checked, manual=manual))
+
+    def _sort(self, col: str, keep: bool = False) -> None:
+        prev_col, prev_desc = self.sort_state
+        desc = prev_desc if keep else (not prev_desc if col == prev_col else False)
+        self.sort_state = (col, desc)
+
+        def key(iid: str):
+            e = self.entries[iid]
+            if col == "check":
+                return (0 if self.checked.get(iid) else 1 if e.selectable else 2, e.name.lower())
+            if col == "rom":
+                return ((e.rom or "\uffff").lower(), e.name.lower())
+            if col == "path":
+                return (self._rel_path(e).lower(),)
+            if col == "status":
+                return (self._status_text(iid).lower(), e.name.lower())
+            return (e.name.lower(),)
+
+        for index, iid in enumerate(sorted(self.entries, key=key, reverse=desc)):
+            self.tree.move(iid, "", index)
+
+    ###########################################################################
+    # Mouse / keyboard
+
+    def _on_click(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                self._toggle([iid])
+                return "break"
+        return None
+
+    def _on_double_click(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) != "#1":
+            iid = self.tree.identify_row(event.y)
+            if iid:
+                self._toggle([iid])
+                return "break"
+        return None
+
+    def _on_space(self, _event) -> str:
+        self._toggle(self.tree.selection())
+        return "break"
+
+    def _on_right_click(self, event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.menu.entryconfigure(0, state="normal" if self._can_view(self.entries[iid]) else "disabled")
+        self.menu.tk_popup(event.x_root, event.y_root)
+
+    def _selected_iid(self) -> str | None:
+        sel = self.tree.selection()
+        return sel[0] if len(sel) == 1 else None
+
+    def _can_view(self, e: TableEntry) -> bool:
+        return e.b2s_path is not None and e.b2s.has_dmd_image and not e.b2s.error and not self._busy()
+
+    def _update_view_button(self) -> None:
+        iid = self._selected_iid()
+        ok = iid is not None and self._can_view(self.entries[iid])
+        self.view_btn.configure(state="normal" if ok else "disabled")
+
+    def _open_folder_selected(self) -> None:
+        iid = self._selected_iid()
+        if iid is None:
+            return
+        folder = os.path.dirname(self.entries[iid].vpx_path)
+        try:
+            if sys.platform == "win32":
+                os.startfile(folder)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except OSError as err:
+            messagebox.showerror(t("err_title"), str(err), parent=self.root)
+
+    ###########################################################################
+    # Position editor
+
+    def _view_selected(self) -> None:
+        iid = self._selected_iid()
+        if iid is None or not self._can_view(self.entries[iid]):
+            messagebox.showinfo(t("app_title"), t("err_select_table"), parent=self.root)
+            return
+        e = self.entries[iid]
+        path = e.b2s_path
+
+        def on_save(manual: ManualPosition) -> None:
+            self.settings.set_manual(path, manual)
+            self._save_settings()
+            if self.entries.get(iid) is e:
+                self.status_override.pop(iid, None)
+                self.checked[iid] = True  # saved to be applied
+                self._render_row(iid)
+                self._refresh_summary()
+
+        def on_reset() -> None:
+            self.settings.clear_manual(path)
+            self._save_settings()
+            if self.entries.get(iid) is e:
+                self.status_override.pop(iid, None)
+                self._render_row(iid)
+                self._refresh_summary()
+
+        PositionEditor(self.root, e.name, path, self._aspect_ratio(), self._manual(e), on_save, on_reset)
+
+    ###########################################################################
+    # Background work
+
+    def _busy(self) -> bool:
+        return self.running
+
+    def _set_busy(self, busy: bool) -> None:
+        self.running = busy
+        state = "disabled" if busy else "normal"
+        for w in (self.scan_btn, self.apply_btn, self.all_btn, self.none_btn, self.cand_btn, self.ini_btn,
+                  self.ini_clear_btn, self.dir_btn, self.ini_entry, self.dir_entry, self.backup_check):
+            w.configure(state=state)
+        self.aspect_combo.configure(state="disabled" if busy else "readonly")
+        self.cancel_btn.configure(state="normal" if busy else "disabled")
+        self._update_view_button()
+
+    def _start(self, target, *args) -> None:
+        self.stop_event.clear()
+        self._set_busy(True)
+        self.worker = threading.Thread(target=target, args=args, daemon=True)
+        self.worker.start()
+
+    def _cancel(self) -> None:
+        self.stop_event.set()
+        self.cancel_btn.configure(state="disabled")
+
+    def _poll_events(self) -> None:
+        try:
+            while True:
+                event = self.events.get_nowait()
+                getattr(self, f"_ev_{event[0]}")(*event[1:])
+        except queue.Empty:
+            pass
+        self.root.after(80, self._poll_events)
+
+    def _on_close(self) -> None:
+        if self._busy():
+            if not messagebox.askyesno(t("cancel"), t("quit_busy"), parent=self.root):
+                return
+            self.stop_event.set()
+        self._save_settings()
+        self.root.destroy()
+
+    # Scan ---------------------------------------------------------------------
+
+    def _scan(self) -> None:
+        if self._busy():
+            messagebox.showinfo(t("app_title"), t("busy"), parent=self.root)
+            return
+        tables_dir = self.dir_var.get().strip()
+        if not tables_dir or not os.path.isdir(tables_dir):
+            messagebox.showerror(t("err_title"), t("err_no_tables_dir"), parent=self.root)
+            return
+        ini = None
+        ini_path = self.ini_var.get().strip()
+        if ini_path:  # optional: without it no table is checked automatically
+            if os.path.isdir(ini_path):
+                ini_path = os.path.join(ini_path, "DmdDevice.ini")
+            if os.path.isfile(ini_path):
+                try:
+                    ini = DmdDeviceIni.load(ini_path)
+                except OSError as e:
+                    messagebox.showerror(t("err_title"), t("err_ini_read", error=e), parent=self.root)
+                    return
+            elif not messagebox.askyesno(t("err_title"), t("err_ini_missing", path=ini_path), parent=self.root):
+                return
+        self._save_settings()
+        self.progress.configure(value=0, maximum=1)
+        self.progress_label.configure(text=t("listing"))
+        self._start(self._scan_worker, tables_dir, ini)
+
+    def _scan_worker(self, tables_dir: str, ini: DmdDeviceIni | None) -> None:
+        try:
+            tables = find_tables(tables_dir)
+            n = len(tables)
+            entries = scan_tables(tables, ini,
+                                  progress=lambda i, name: self.events.put(("scan_progress", i, n, name)),
+                                  should_stop=self.stop_event.is_set)
+            self.events.put(("scan_done", tables_dir, ini is not None, entries, self.stop_event.is_set()))
+        except Exception as e:  # report, never leave the UI busy
+            self.events.put(("failed", f"{type(e).__name__}: {e}"))
+
+    def _ev_scan_progress(self, i: int, n: int, name: str) -> None:
+        self.progress.configure(maximum=max(n, 1), value=i)
+        self.progress_label.configure(text=t("scanning", i=i + 1, n=n, name=name))
+
+    def _ev_scan_done(self, tables_dir: str, with_ini: bool, entries: list[TableEntry], cancelled: bool) -> None:
+        self.scanned_dir = tables_dir
+        self.scanned_with_ini = with_ini
+        self._set_busy(False)
+        self._populate(entries)
+        self.progress.configure(maximum=max(len(entries), 1), value=len(entries))
+        if cancelled:
+            text = t("scan_cancelled")
+        else:
+            text = t("scan_done" if with_ini else "scan_done_no_ini", n=len(entries))
+        self.progress_label.configure(text=text)
+
+    def _ev_failed(self, message: str) -> None:
+        self._set_busy(False)
+        for iid, text in list(self.status_override.items()):
+            if text == t("status_queued"):
+                del self.status_override[iid]
+                self._render_row(iid)
+        self.progress_label.configure(text=t("ready"))
+        messagebox.showerror(t("err_title"), message, parent=self.root)
+
+    # Apply --------------------------------------------------------------------
+
+    def _apply(self) -> None:
+        if self._busy():
+            messagebox.showinfo(t("app_title"), t("busy"), parent=self.root)
+            return
+        items = [iid for iid, v in self.checked.items() if v and self.entries[iid].selectable]
+        if not items:
+            messagebox.showinfo(t("app_title"), t("err_none_checked"), parent=self.root)
+            return
+        replacing = sum(1 for iid in items if self.entries[iid].b2s.has_displays)
+        manuals = {iid: self._manual(self.entries[iid]) for iid in items}
+        n_manual = sum(1 for m in manuals.values() if m is not None)
+        backup = bool(self.backup_var.get())
+        text = t("confirm_apply", n=len(items),
+                 replace=t("confirm_replace", n=replacing) if replacing else "",
+                 manual=t("confirm_manual", n=n_manual) if n_manual else "",
+                 backup=t("confirm_backup_on") if backup else t("confirm_backup_off"))
+        if not messagebox.askyesno(t("confirm_title"), text, parent=self.root,
+                                   icon="warning" if not backup else "question"):
+            return
+        self._save_settings()
+        for iid in items:
+            self.status_override[iid] = t("status_queued")
+            self._render_row(iid)
+        self.progress.configure(maximum=len(items), value=0)
+        jobs = [(iid, self.entries[iid].b2s_path, self.entries[iid].name, manuals[iid]) for iid in items]
+        self._start(self._apply_worker, jobs, self._aspect_ratio(), backup)
+
+    def _apply_worker(self, jobs, aspect: float, backup: bool) -> None:
+        ok = failed = done = 0
+        errors: list[tuple[str, str]] = []
+        n = len(jobs)
+        try:
+            with concurrent.futures.ProcessPoolExecutor(max_workers=min(_max_workers(), n)) as pool:
+                futures = {pool.submit(process_b2s, path, aspect, backup, manual): (iid, name, manual is not None)
+                           for iid, path, name, manual in jobs}
+                pending = set(futures)
+                while pending:
+                    finished, pending = concurrent.futures.wait(pending, timeout=0.2,
+                                                                return_when=concurrent.futures.FIRST_COMPLETED)
+                    for fut in finished:
+                        iid, name, is_manual = futures[fut]
+                        done += 1
+                        try:
+                            result: ApplyResult = fut.result()
+                        except Exception as e:  # worker crashed
+                            result = ApplyResult(path="", error_code="unexpected", error_detail=f"{type(e).__name__}: {e}")
+                        if result.error_code:
+                            failed += 1
+                            errors.append((name, error_text(result.error_code, result.error_detail)))
+                        else:
+                            ok += 1
+                        self.events.put(("applied", iid, name, result, is_manual, done, n))
+                    if self.stop_event.is_set():
+                        # Pending ones are dropped; running ones finish (their writes are atomic)
+                        for fut in pending:
+                            fut.cancel()
+                        pending = {f for f in pending if not f.cancelled()}
+        except Exception as e:
+            self.events.put(("failed", f"{type(e).__name__}: {e}"))
+            return
+        self.events.put(("apply_done", ok, failed, errors, self.stop_event.is_set()))
+
+    def _ev_applied(self, iid: str, name: str, result: ApplyResult, is_manual: bool, done: int, n: int) -> None:
+        self.progress.configure(value=done)
+        self.progress_label.configure(text=t("applying", i=done, n=n, name=name))
+        e = self.entries.get(iid)
+        if e is None:
+            return
+        if result.error_code:
+            self.status_override[iid] = t("status_failed", error=error_text(result.error_code, result.error_detail))
+        else:
+            r = result.rect
+            e.b2s.has_displays = True
+            self.checked[iid] = False
+            self.status_override[iid] = t("status_done_manual" if is_manual else "status_done", x=r.x, y=r.y, w=r.w, h=r.h)
+        self._render_row(iid)
+        self._refresh_summary()
+
+    def _ev_apply_done(self, ok: int, failed: int, errors: list[tuple[str, str]], cancelled: bool) -> None:
+        self._set_busy(False)
+        # Rows never started (cancelled) get their normal status back
+        for iid, text in list(self.status_override.items()):
+            if text == t("status_queued"):
+                del self.status_override[iid]
+                self._render_row(iid)
+        summary = t("apply_cancelled" if cancelled else "apply_done", ok=ok, failed=failed)
+        self.progress_label.configure(text=summary)
+        if errors:
+            lines = [f"• {name}: {err}" for name, err in errors[:15]]
+            if len(errors) > 15:
+                lines.append(t("result_more", n=len(errors) - 15))
+            summary += "\n\n" + t("result_errors") + "\n" + "\n".join(lines)
+            messagebox.showwarning(t("result_title"), summary, parent=self.root)
+        else:
+            messagebox.showinfo(t("result_title"), summary, parent=self.root)
+
+
+def ensure_tcl_tk() -> None:
+    """Python 3.13.0 on Windows can't find Tcl/Tk from a virtual environment
+    ("Can't find a usable init.tcl"): point it to the base installation."""
+    if sys.platform != "win32" or sys.prefix == sys.base_prefix or getattr(sys, "frozen", False):
+        return
+    base = os.path.join(sys.base_prefix, "tcl")
+    for var, name, marker in (("TCL_LIBRARY", "tcl8.6", "init.tcl"), ("TK_LIBRARY", "tk8.6", "tk.tcl")):
+        path = os.path.join(base, name)
+        if var not in os.environ and os.path.isfile(os.path.join(path, marker)):
+            os.environ[var] = path
+
+
+def main() -> None:
+    ensure_tcl_tk()
+    if sys.platform == "win32":
+        try:  # crisp text on high DPI screens (must be set before the window exists)
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    App(root)
+    root.mainloop()

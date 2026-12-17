@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Position editor: shows the score view image of a backglass with its DMD
+area, which can be moved and resized with the mouse, then saved as a manual
+position (used instead of the automatic detection) or reset to the automatic
+detection."""
+
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from tkinter import messagebox, ttk
+from typing import Callable
+
+from PIL import Image, ImageTk
+
+from .b2s_file import B2SError, ManualPosition, detect_on_image, load_dmd_image
+from .detect import Rect
+from .strings import error_text, t
+
+MIN_SIZE = 8           # smallest rectangle, image pixels
+HANDLE = 5             # handle half size, canvas pixels
+GRAB = 8               # grab tolerance around handles and edges, canvas pixels
+RED = "#ff2a2a"
+BLUE = "#3aa0ff"
+
+# Cursor per drag mode
+CURSORS = {
+    "move": "fleur", "n": "sb_v_double_arrow", "s": "sb_v_double_arrow", "e": "sb_h_double_arrow",
+    "w": "sb_h_double_arrow", "nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw",
+}
+
+
+def clamp_rect(r: Rect, iw: int, ih: int) -> Rect:
+    """Keeps a rectangle inside the image, with a minimum size."""
+    w = max(MIN_SIZE, min(r.w, iw))
+    h = max(MIN_SIZE, min(r.h, ih))
+    x = max(0, min(r.x, iw - w))
+    y = max(0, min(r.y, ih - h))
+    return Rect(x, y, w, h)
+
+
+def drag_rect(start: Rect, mode: str, dx: int, dy: int, iw: int, ih: int, ratio: float | None = None) -> Rect:
+    """The rectangle after dragging by (dx, dy) image pixels, in a mode among
+    'move' or the handles 'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'. With a
+    ratio (width / height), resizing keeps it, anchored on the opposite side."""
+    if mode == "move":
+        return Rect(max(0, min(start.x + dx, iw - start.w)), max(0, min(start.y + dy, ih - start.h)), start.w, start.h)
+    left, top, right, bottom = start.x, start.y, start.x + start.w, start.y + start.h
+    if "w" in mode:
+        left = max(0, min(left + dx, right - MIN_SIZE))
+    if "e" in mode:
+        right = min(iw, max(right + dx, left + MIN_SIZE))
+    if "n" in mode:
+        top = max(0, min(top + dy, bottom - MIN_SIZE))
+    if "s" in mode:
+        bottom = min(ih, max(bottom + dy, top + MIN_SIZE))
+    if ratio:
+        w, h = right - left, bottom - top
+        if mode in ("n", "s"):
+            w = round(h * ratio)
+        else:
+            h = round(w / ratio)
+        # Fit in the image, keeping the ratio
+        max_w = right if "w" in mode else iw - left
+        max_h = bottom if "n" in mode else ih - top
+        if mode in ("n", "s"):
+            max_w = iw  # centered horizontally below
+        if w > max_w:
+            w, h = max_w, round(max_w / ratio)
+        if h > max_h:
+            h, w = max_h, round(max_h * ratio)
+        w, h = max(MIN_SIZE, w), max(MIN_SIZE, h)
+        if mode in ("n", "s"):
+            center = (start.x * 2 + start.w) / 2
+            left = int(round(center - w / 2))
+            left = max(0, min(left, iw - w))
+            right = left + w
+        elif "w" in mode:
+            left = right - w
+        else:
+            right = left + w
+        if "n" in mode:
+            top = bottom - h
+        else:
+            bottom = top + h
+    return clamp_rect(Rect(left, top, right - left, bottom - top), iw, ih)
+
+
+class PositionEditor:
+    def __init__(self, parent: tk.Misc, name: str, b2s_path: str, aspect_ratio: float,
+                 manual: ManualPosition | None,
+                 on_save: Callable[[ManualPosition], None],
+                 on_reset: Callable[[], None]):
+        self.parent = parent
+        self.b2s_path = b2s_path
+        self.aspect_ratio = aspect_ratio
+        self.saved = manual           # the saved manual position, if any
+        self.on_save = on_save
+        self.on_reset = on_reset
+        self.image: Image.Image | None = None
+        self.detected: Rect | None = None
+        self.detection_done = False
+        self.rect: Rect | None = None   # current rectangle (image pixels)
+        self.modified = False
+        self.saved_mismatch = False   # the saved position doesn't fit the image
+        self.scale = 1.0
+        self.drag: tuple[str, int, int, Rect] | None = None
+        self._updating_fields = False
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(t("editor_title", name=name))
+        self.win.transient(parent.winfo_toplevel())
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.message = ttk.Label(self.win, text=t("editor_loading"), padding=(10, 8))
+        self.message.pack(fill="x")
+        self.canvas = tk.Canvas(self.win, width=640, height=200, highlightthickness=0, background="#202020")
+        self.canvas.pack(padx=10)
+
+        fields = ttk.Frame(self.win, padding=(10, 8, 10, 0))
+        fields.pack(fill="x")
+        self.vars = {}
+        for key in ("X", "Y", "W", "H"):
+            ttk.Label(fields, text=key + ":").pack(side="left")
+            var = tk.StringVar()
+            spin = ttk.Spinbox(fields, from_=0, to=99999, width=7, textvariable=var, command=self._fields_changed)
+            spin.pack(side="left", padx=(3, 12))
+            spin.bind("<Return>", lambda _e: self._fields_changed())
+            spin.bind("<FocusOut>", lambda _e: self._fields_changed())
+            self.vars[key] = var
+        self.keep_ratio = tk.BooleanVar(value=False)
+        ttk.Checkbutton(fields, text=t("editor_keep_ratio") + f" ({aspect_ratio:g}:1)",
+                        variable=self.keep_ratio).pack(side="left", padx=(6, 0))
+        self.image_label = ttk.Label(fields, foreground="#666666")
+        self.image_label.pack(side="right")
+
+        self.state_label = ttk.Label(self.win, padding=(10, 6, 10, 0))
+        self.state_label.pack(fill="x")
+        ttk.Label(self.win, text=t("editor_help"), foreground="#555555", padding=(10, 2), wraplength=900).pack(fill="x")
+
+        buttons = ttk.Frame(self.win, padding=10)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text=t("editor_close"), command=self.close).pack(side="right")
+        self.reset_btn = ttk.Button(buttons, text=t("editor_reset"), command=self.reset, state="disabled")
+        self.reset_btn.pack(side="right", padx=(0, 6))
+        self.save_btn = ttk.Button(buttons, text=t("editor_save"), command=self.save, state="disabled")
+        self.save_btn.pack(side="right", padx=(0, 6))
+
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_motion)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.canvas.bind("<Motion>", self._on_hover)
+        for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
+            self.win.bind(f"<{key}>", lambda _e, dx=dx, dy=dy: self._nudge(dx, dy))
+            self.win.bind(f"<Shift-{key}>", lambda _e, dx=dx, dy=dy: self._nudge(dx * 10, dy * 10))
+
+        threading.Thread(target=self._load, daemon=True).start()
+
+    # Loading ----------------------------------------------------------------
+
+    def _later(self, fn) -> None:
+        try:
+            self.win.after(0, fn)
+        except (tk.TclError, RuntimeError):
+            pass  # window closed meanwhile
+
+    def _load(self) -> None:
+        try:
+            image = load_dmd_image(self.b2s_path)
+        except B2SError as e:
+            msg = error_text(e.code, e.detail)
+            self._later(lambda: self._show_error(msg))
+            return
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            msg = f"{type(e).__name__}: {e}"
+            self._later(lambda: self._show_error(msg))
+            return
+        self._later(lambda: self._show_image(image))
+        try:
+            detected = detect_on_image(image, self.aspect_ratio)
+        except B2SError:
+            detected = None
+        except Exception:  # noqa: BLE001 - detection is only a suggestion here
+            detected = None
+        self._later(lambda: self._detection_finished(detected))
+
+    def _show_error(self, msg: str) -> None:
+        if self.win.winfo_exists():
+            self.message.configure(text=msg)
+
+    def _show_image(self, image: Image.Image) -> None:
+        if not self.win.winfo_exists():
+            return
+        self.image = image
+        screen_w, screen_h = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        self.scale = min(1.0, screen_w * 0.85 / image.width, screen_h * 0.62 / image.height)
+        cw, ch = max(1, round(image.width * self.scale)), max(1, round(image.height * self.scale))
+        shown = image.convert("RGB").resize((cw, ch), Image.LANCZOS) if self.scale < 1 else image.convert("RGB")
+        self.photo = ImageTk.PhotoImage(shown)
+        self.canvas.configure(width=cw, height=ch)
+        self.canvas.create_image(0, 0, image=self.photo, anchor="nw")
+        self.image_label.configure(text=t("editor_image", w=image.width, h=image.height))
+        if self.saved is not None:
+            if (self.saved.image_w, self.saved.image_h) == (image.width, image.height):
+                self._set_rect(self.saved.rect, modified=False)
+                self.message.configure(text=t("editor_detecting"))
+            else:
+                self.message.configure(text=t("editor_mismatch", mw=self.saved.image_w, mh=self.saved.image_h,
+                                              w=image.width, h=image.height))
+                self.saved_mismatch = True
+        else:
+            self.message.configure(text=t("editor_detecting"))
+        self.reset_btn.configure(state="normal" if self.saved is not None else "disabled")
+        self._refresh_state()
+
+    def _detection_finished(self, detected: Rect | None) -> None:
+        if not self.win.winfo_exists():
+            return
+        self.detected = detected
+        self.detection_done = True
+        if detected is None:
+            self.message.configure(text=t("editor_no_detection"))
+        elif not self.saved_mismatch:
+            self.message.configure(text="")
+        if self.rect is None:
+            fallback = Rect(self.image.width // 8, self.image.height // 3, self.image.width * 3 // 4, self.image.height // 4)
+            self._set_rect(detected or fallback, modified=detected is None)
+        self._draw()
+
+    # Drawing ----------------------------------------------------------------
+
+    def _to_canvas(self, r: Rect) -> tuple[float, float, float, float]:
+        s = self.scale
+        return r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s
+
+    def _handles(self) -> dict[str, tuple[float, float]]:
+        x0, y0, x1, y1 = self._to_canvas(self.rect)
+        xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+        return {"nw": (x0, y0), "n": (xm, y0), "ne": (x1, y0), "e": (x1, ym),
+                "se": (x1, y1), "s": (xm, y1), "sw": (x0, y1), "w": (x0, ym)}
+
+    def _draw(self) -> None:
+        self.canvas.delete("overlay")
+        if self.detected is not None and self.detected != self.rect:
+            self.canvas.create_rectangle(*self._to_canvas(self.detected), outline=BLUE, width=2, dash=(6, 4), tags="overlay")
+        if self.rect is None:
+            return
+        self.canvas.create_rectangle(*self._to_canvas(self.rect), outline=RED, width=2, tags="overlay")
+        for hx, hy in self._handles().values():
+            self.canvas.create_rectangle(hx - HANDLE, hy - HANDLE, hx + HANDLE, hy + HANDLE,
+                                         fill=RED, outline="white", tags="overlay")
+
+    def _set_rect(self, rect: Rect, modified: bool = True) -> None:
+        self.rect = clamp_rect(rect, self.image.width, self.image.height)
+        if modified:
+            self.modified = True
+        self._updating_fields = True
+        for key, value in zip("XYWH", (self.rect.x, self.rect.y, self.rect.w, self.rect.h)):
+            self.vars[key].set(str(value))
+        self._updating_fields = False
+        self._draw()
+        self._refresh_state()
+
+    def _refresh_state(self) -> None:
+        if self.rect is None:
+            self.state_label.configure(text="")
+        elif self.modified:
+            self.state_label.configure(text=t("editor_state_modified"), foreground="#b35c00")
+        elif self.saved is not None:
+            self.state_label.configure(text=t("editor_state_manual"), foreground="#1a7f37")
+        else:
+            self.state_label.configure(text=t("editor_state_auto"), foreground="#333333")
+        self.save_btn.configure(state="normal" if self.rect is not None else "disabled")
+        self.reset_btn.configure(state="normal" if (self.saved is not None or self.modified) else "disabled")
+
+    # Mouse / keyboard -------------------------------------------------------
+
+    def _hit(self, x: float, y: float) -> str | None:
+        if self.rect is None:
+            return None
+        for mode, (hx, hy) in self._handles().items():
+            if abs(x - hx) <= GRAB and abs(y - hy) <= GRAB:
+                return mode
+        x0, y0, x1, y1 = self._to_canvas(self.rect)
+        near_x = x0 - GRAB / 2 <= x <= x1 + GRAB / 2
+        near_y = y0 - GRAB / 2 <= y <= y1 + GRAB / 2
+        if near_x and abs(y - y0) <= GRAB / 2:
+            return "n"
+        if near_x and abs(y - y1) <= GRAB / 2:
+            return "s"
+        if near_y and abs(x - x0) <= GRAB / 2:
+            return "w"
+        if near_y and abs(x - x1) <= GRAB / 2:
+            return "e"
+        if x0 < x < x1 and y0 < y < y1:
+            return "move"
+        return None
+
+    def _on_hover(self, event) -> None:
+        if self.drag is None:
+            self.canvas.configure(cursor=CURSORS.get(self._hit(event.x, event.y), ""))
+
+    def _on_press(self, event) -> None:
+        self.canvas.focus_set()
+        mode = self._hit(event.x, event.y)
+        self.drag = (mode, event.x, event.y, self.rect) if mode else None
+
+    def _on_motion(self, event) -> None:
+        if self.drag is None or self.image is None:
+            return
+        mode, sx, sy, start = self.drag
+        dx = round((event.x - sx) / self.scale)
+        dy = round((event.y - sy) / self.scale)
+        ratio = self.aspect_ratio if self.keep_ratio.get() and mode != "move" else None
+        self._set_rect(drag_rect(start, mode, dx, dy, self.image.width, self.image.height, ratio))
+
+    def _on_release(self, _event) -> None:
+        self.drag = None
+
+    def _nudge(self, dx: int, dy: int) -> str | None:
+        if self.rect is None or isinstance(self.win.focus_get(), (ttk.Spinbox, tk.Spinbox)):
+            return None
+        self._set_rect(drag_rect(self.rect, "move", dx, dy, self.image.width, self.image.height))
+        return "break"
+
+    def _fields_changed(self) -> None:
+        if self._updating_fields or self.rect is None:
+            return
+        try:
+            values = [int(float(self.vars[k].get())) for k in "XYWH"]
+        except ValueError:
+            self._set_rect(self.rect, modified=self.modified)  # restore the fields
+            return
+        new = clamp_rect(Rect(*values), self.image.width, self.image.height)
+        if new != self.rect:
+            self._set_rect(new)
+        else:
+            self._set_rect(self.rect, modified=self.modified)
+
+    # Actions ----------------------------------------------------------------
+
+    def save(self) -> None:
+        if self.rect is None or self.image is None:
+            return
+        manual = ManualPosition(self.rect, self.image.width, self.image.height)
+        self.on_save(manual)
+        self.saved = manual
+        self.saved_mismatch = False
+        self.modified = False
+        self.message.configure(text="")
+        self._refresh_state()
+
+    def reset(self) -> None:
+        if self.saved is not None:
+            if not messagebox.askyesno(t("editor_reset"), t("editor_reset_confirm"), parent=self.win):
+                return
+            self.on_reset()
+            self.saved = None
+            self.saved_mismatch = False
+        self.modified = False
+        if not self.detection_done:
+            self.rect = None
+            self.canvas.delete("overlay")
+            self.message.configure(text=t("editor_detecting"))
+            self._refresh_state()
+            return
+        if self.detected is not None:
+            self.message.configure(text="")
+            self._set_rect(self.detected, modified=False)
+        else:
+            self.message.configure(text=t("editor_no_detection"))
+            self._refresh_state()
+
+    def close(self) -> None:
+        if self.modified and self.rect is not None:
+            answer = messagebox.askyesnocancel(t("editor_unsaved_title"), t("editor_unsaved"), parent=self.win)
+            if answer is None:
+                return
+            if answer:
+                self.save()
+        self.win.destroy()
