@@ -29,6 +29,9 @@ def main() -> int:
     PyInstaller.__main__.run([
         "--noconfirm", "--clean", "--onefile", "--windowed",
         "--name", "B2S-DMD-Placer",
+        "--collect-data", "sv_ttk",  # theme files (.tcl, .png)
+        "--add-data", os.pathsep.join(("b2s_dmd_placer/assets", "b2s_dmd_placer/assets")),
+        "--icon", "b2s_dmd_placer/assets/icon.ico",
         "launcher.pyw",
     ])
     print("\nBuilt:", os.path.join(HERE, "dist", "B2S-DMD-Placer" + (".exe" if sys.platform == "win32" else "")))

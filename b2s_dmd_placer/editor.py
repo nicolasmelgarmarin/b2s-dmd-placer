@@ -15,6 +15,7 @@ from PIL import Image, ImageTk
 
 from .b2s_file import B2SError, ManualPosition, detect_on_image, load_dmd_image
 from .detect import Rect
+from . import theme
 from .strings import error_text, t
 
 MIN_SIZE = 8           # smallest rectangle, image pixels
@@ -90,13 +91,15 @@ class PositionEditor:
     def __init__(self, parent: tk.Misc, name: str, b2s_path: str, aspect_ratio: float,
                  manual: ManualPosition | None,
                  on_save: Callable[[ManualPosition], None],
-                 on_reset: Callable[[], None]):
+                 on_reset: Callable[[], None],
+                 on_close: Callable[[], None] | None = None):
         self.parent = parent
         self.b2s_path = b2s_path
         self.aspect_ratio = aspect_ratio
         self.saved = manual           # the saved manual position, if any
         self.on_save = on_save
         self.on_reset = on_reset
+        self.on_close = on_close
         self.image: Image.Image | None = None
         self.detected: Rect | None = None
         self.detection_done = False
@@ -111,40 +114,55 @@ class PositionEditor:
         self.win.title(t("editor_title", name=name))
         self.win.transient(parent.winfo_toplevel())
         self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.columnconfigure(0, weight=1)
+        self.win.rowconfigure(0, weight=1)
 
-        self.message = ttk.Label(self.win, text=t("editor_loading"), padding=(10, 8))
-        self.message.pack(fill="x")
-        self.canvas = tk.Canvas(self.win, width=640, height=200, highlightthickness=0, background="#202020")
-        self.canvas.pack(padx=10)
+        body = ttk.Frame(self.win, padding=(18, 14, 18, 14))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
 
-        fields = ttk.Frame(self.win, padding=(10, 8, 10, 0))
-        fields.pack(fill="x")
+        header = ttk.Frame(body)
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text=t("editor_heading"), style="Subtitle.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text=name, style="Muted.TLabel").grid(row=1, column=0, sticky="w")
+        self.image_label = ttk.Label(header, style="Muted.TLabel")
+        self.image_label.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        self.message = ttk.Label(body, text=t("editor_loading"), style="Info.TLabel", wraplength=1000)
+        self.message.grid(row=1, column=0, sticky="w", pady=(10, 8))
+        self.canvas = tk.Canvas(body, width=640, height=200, highlightthickness=0, borderwidth=0)
+        self.canvas.grid(row=2, column=0)
+
+        controls = ttk.Frame(body, style="Card.TFrame", padding=(14, 10, 14, 10))
+        controls.grid(row=3, column=0, sticky="ew", pady=(12, 0))
         self.vars = {}
         for key in ("X", "Y", "W", "H"):
-            ttk.Label(fields, text=key + ":").pack(side="left")
+            ttk.Label(controls, text=key, style="Section.TLabel").pack(side="left")
             var = tk.StringVar()
-            spin = ttk.Spinbox(fields, from_=0, to=99999, width=7, textvariable=var, command=self._fields_changed)
-            spin.pack(side="left", padx=(3, 12))
+            spin = ttk.Spinbox(controls, from_=0, to=99999, width=6, textvariable=var, command=self._fields_changed)
+            spin.pack(side="left", padx=(6, 16))
             spin.bind("<Return>", lambda _e: self._fields_changed())
             spin.bind("<FocusOut>", lambda _e: self._fields_changed())
             self.vars[key] = var
         self.keep_ratio = tk.BooleanVar(value=False)
-        ttk.Checkbutton(fields, text=t("editor_keep_ratio") + f" ({aspect_ratio:g}:1)",
-                        variable=self.keep_ratio).pack(side="left", padx=(6, 0))
-        self.image_label = ttk.Label(fields, foreground="#666666")
-        self.image_label.pack(side="right")
+        ttk.Checkbutton(controls, text=t("editor_keep_ratio") + f" ({aspect_ratio:g}:1)",
+                        variable=self.keep_ratio).pack(side="left", padx=(4, 0))
+        self.state_label = ttk.Label(controls, style="Muted.TLabel")
+        self.state_label.pack(side="right")
 
-        self.state_label = ttk.Label(self.win, padding=(10, 6, 10, 0))
-        self.state_label.pack(fill="x")
-        ttk.Label(self.win, text=t("editor_help"), foreground="#555555", padding=(10, 2), wraplength=900).pack(fill="x")
+        ttk.Label(body, text=t("editor_help"), style="Muted.TLabel", wraplength=1000).grid(
+            row=4, column=0, sticky="w", pady=(10, 0))
 
-        buttons = ttk.Frame(self.win, padding=10)
-        buttons.pack(fill="x")
-        ttk.Button(buttons, text=t("editor_close"), command=self.close).pack(side="right")
+        buttons = ttk.Frame(body)
+        buttons.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        ttk.Button(buttons, text=t("editor_close"), command=self.close, width=10).pack(side="right")
         self.reset_btn = ttk.Button(buttons, text=t("editor_reset"), command=self.reset, state="disabled")
-        self.reset_btn.pack(side="right", padx=(0, 6))
-        self.save_btn = ttk.Button(buttons, text=t("editor_save"), command=self.save, state="disabled")
-        self.save_btn.pack(side="right", padx=(0, 6))
+        self.reset_btn.pack(side="right", padx=(0, 8))
+        self.save_btn = ttk.Button(buttons, text=t("editor_save"), command=self.save, state="disabled",
+                                   style="Accent.TButton", width=10)
+        self.save_btn.pack(side="right", padx=(0, 8))
+        self.restyle()
 
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_motion)
@@ -261,15 +279,24 @@ class PositionEditor:
         self._draw()
         self._refresh_state()
 
+    def restyle(self) -> None:
+        """Colors that depend on the light / dark theme."""
+        if not self.win.winfo_exists():
+            return
+        p = theme.current()
+        self.win.configure(background=p.bg)
+        self.canvas.configure(background=p.canvas_bg)
+        theme.style_title_bar(self.win, p.mode)
+
     def _refresh_state(self) -> None:
         if self.rect is None:
-            self.state_label.configure(text="")
+            self.state_label.configure(text="", style="Muted.TLabel")
         elif self.modified:
-            self.state_label.configure(text=t("editor_state_modified"), foreground="#b35c00")
+            self.state_label.configure(text="●  " + t("editor_state_modified"), style="Warn.TLabel")
         elif self.saved is not None:
-            self.state_label.configure(text=t("editor_state_manual"), foreground="#1a7f37")
+            self.state_label.configure(text="●  " + t("editor_state_manual"), style="Ok.TLabel")
         else:
-            self.state_label.configure(text=t("editor_state_auto"), foreground="#333333")
+            self.state_label.configure(text="●  " + t("editor_state_auto"), style="Muted.TLabel")
         self.save_btn.configure(state="normal" if self.rect is not None else "disabled")
         self.reset_btn.configure(state="normal" if (self.saved is not None or self.modified) else "disabled")
 
@@ -379,3 +406,5 @@ class PositionEditor:
             if answer:
                 self.save()
         self.win.destroy()
+        if self.on_close is not None:
+            self.on_close()

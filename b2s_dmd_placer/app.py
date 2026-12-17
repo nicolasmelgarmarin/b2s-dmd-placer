@@ -17,13 +17,8 @@ from .b2s_file import ApplyResult, ManualPosition, process_b2s
 from .config import Settings
 from .editor import PositionEditor
 from .scanner import DmdDeviceIni, Kind, TableEntry, find_tables, scan_tables
+from . import theme
 from .strings import error_text, t
-
-GREEN = "#c6efce"
-RED = "#ffc7ce"
-GREY = "#e4e4e4"
-GREY_TEXT = "#7a7a7a"
-WHITE = "#ffffff"
 
 CHECKED_MARK = "☑"
 UNCHECKED_MARK = "☐"
@@ -32,6 +27,10 @@ DISABLED_MARK = "—"
 ASPECTS = [(4.0, "aspect_4"), (3.0, "aspect_3"), (8.0, "aspect_8")]
 
 COLUMNS = ("check", "table", "path", "rom", "status")
+
+
+def _short(text: str, limit: int = 42) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def _max_workers() -> int:
@@ -55,6 +54,7 @@ class App:
         # processed its end (the thread itself ends slightly earlier)
         self.running = False
         self.sort_state: tuple[str, bool] = ("table", False)
+        self.editors: set[PositionEditor] = set()
 
         self._build()
         self._refresh_summary()
@@ -68,99 +68,119 @@ class App:
     def _build(self) -> None:
         root = self.root
         root.title(f"{t('app_title')}  v{__version__}")
-        root.geometry("1250x740")
-        root.minsize(900, 540)
+        root.geometry("1320x820")
+        root.minsize(1180, 620)
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(3, weight=1)
+        root.rowconfigure(0, weight=1)
+        self.palette = theme.apply(root, self.settings.theme)
 
-        style = ttk.Style(root)
-        style.configure("Treeview", rowheight=22)
+        body = ttk.Frame(root, padding=(20, 14, 20, 12))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(3, weight=1)
 
-        # Settings
-        cfg = ttk.LabelFrame(root, text=t("settings"), padding=8)
-        cfg.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        # Header ----------------------------------------------------------------
+        header = ttk.Frame(body)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text=t("app_name"), style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text=t("app_tagline", version=__version__), style="Muted.TLabel").grid(
+            row=1, column=0, sticky="w")
+        self.theme_var = tk.StringVar(value=self.settings.theme)
+        self.theme_btn = ttk.Menubutton(header, text=t(f"theme_{self.settings.theme}"))
+        theme_menu = tk.Menu(self.theme_btn, tearoff=False)
+        for name in theme.THEMES:
+            theme_menu.add_radiobutton(label=t(f"theme_{name}"), value=name, variable=self.theme_var,
+                                       command=self._change_theme)
+        self.theme_btn.configure(menu=theme_menu)
+        self.theme_btn.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        # Settings card -----------------------------------------------------------
+        cfg = ttk.Frame(body, style="Card.TFrame", padding=(16, 12, 16, 14))
+        cfg.grid(row=1, column=0, sticky="ew")
         cfg.columnconfigure(1, weight=1)
+        ttk.Label(cfg, text=t("settings"), style="Section.TLabel").grid(row=0, column=0, columnspan=4,
+                                                                         sticky="w", pady=(0, 8))
 
         self.ini_var = tk.StringVar(value=self.settings.ini_path)
         self.dir_var = tk.StringVar(value=self.settings.tables_dir)
-        ttk.Label(cfg, text=t("ini_path")).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=2)
+        self._field_label(cfg, 1, t("ini_path"), t("ini_path_hint"))
         self.ini_entry = ttk.Entry(cfg, textvariable=self.ini_var)
-        self.ini_entry.grid(row=0, column=1, sticky="ew", pady=2)
+        self.ini_entry.grid(row=1, column=1, sticky="ew", pady=4)
         self.ini_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_ini)
-        self.ini_btn.grid(row=0, column=2, padx=(6, 0), pady=2)
+        self.ini_btn.grid(row=1, column=2, padx=(8, 0), pady=4, sticky="ew")
         self.ini_clear_btn = ttk.Button(cfg, text=t("clear"), command=lambda: self.ini_var.set(""))
-        self.ini_clear_btn.grid(row=0, column=3, padx=(6, 0), pady=2)
-        ttk.Label(cfg, text=t("tables_dir")).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=2)
+        self.ini_clear_btn.grid(row=1, column=3, padx=(8, 0), pady=4, sticky="ew")
+        self._field_label(cfg, 2, t("tables_dir"), t("tables_dir_hint"))
         self.dir_entry = ttk.Entry(cfg, textvariable=self.dir_var)
-        self.dir_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        self.dir_entry.grid(row=2, column=1, sticky="ew", pady=4)
         self.dir_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_dir)
-        self.dir_btn.grid(row=1, column=2, padx=(6, 0), pady=2)
+        self.dir_btn.grid(row=2, column=2, padx=(8, 0), pady=4, sticky="ew")
 
+        self._field_label(cfg, 3, t("aspect"), None)
         opts = ttk.Frame(cfg)
-        opts.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Label(opts, text=t("aspect")).pack(side="left")
+        opts.grid(row=3, column=1, columnspan=3, sticky="w", pady=(4, 0))
         current = next((i for i, (v, _) in enumerate(ASPECTS) if v == self.settings.aspect_ratio), 0)
-        self.aspect_combo = ttk.Combobox(opts, state="readonly", width=26, values=[t(key) for _, key in ASPECTS])
+        self.aspect_combo = ttk.Combobox(opts, state="readonly", width=28, values=[t(key) for _, key in ASPECTS])
         self.aspect_combo.current(current)
-        self.aspect_combo.pack(side="left", padx=(6, 18))
+        self.aspect_combo.pack(side="left")
         self.backup_var = tk.BooleanVar(value=self.settings.backup)
         self.backup_check = ttk.Checkbutton(opts, text=t("backup"), variable=self.backup_var)
-        self.backup_check.pack(side="left")
+        self.backup_check.pack(side="left", padx=(24, 0))
 
-        # Actions
-        actions = ttk.Frame(root, padding=(8, 4))
-        actions.grid(row=1, column=0, sticky="ew")
-        self.scan_btn = ttk.Button(actions, text=t("scan"), command=self._scan)
+        # Actions and counters ----------------------------------------------------
+        actions = ttk.Frame(body)
+        actions.grid(row=2, column=0, sticky="ew", pady=(14, 10))
+        self.scan_btn = ttk.Button(actions, text=t("scan"), command=self._scan, width=14)
         self.scan_btn.pack(side="left")
-        self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply)
-        self.apply_btn.pack(side="left", padx=(6, 0))
+        self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply, style="Accent.TButton", width=16)
+        self.apply_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(actions, text=t("cancel"), command=self._cancel, state="disabled")
-        self.cancel_btn.pack(side="left", padx=(6, 0))
-        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
+        self.cancel_btn.pack(side="left", padx=(8, 0))
+        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=14, pady=4)
         self.view_btn = ttk.Button(actions, text=t("view_position"), command=self._view_selected)
         self.view_btn.pack(side="left")
-        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
+        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=14, pady=4)
         self.all_btn = ttk.Button(actions, text=t("select_all"), command=lambda: self._check_many("all"))
         self.all_btn.pack(side="left")
         self.none_btn = ttk.Button(actions, text=t("select_none"), command=lambda: self._check_many("none"))
-        self.none_btn.pack(side="left", padx=(6, 0))
+        self.none_btn.pack(side="left", padx=(8, 0))
         self.cand_btn = ttk.Button(actions, text=t("select_candidates"), command=lambda: self._check_many("candidates"))
-        self.cand_btn.pack(side="left", padx=(6, 0))
-        self.summary_label = ttk.Label(actions)
-        self.summary_label.pack(side="right")
+        self.cand_btn.pack(side="left", padx=(8, 0))
 
-        # Progress
-        prog = ttk.Frame(root, padding=(8, 0))
-        prog.grid(row=2, column=0, sticky="ew")
-        prog.columnconfigure(1, weight=1)
-        self.progress = ttk.Progressbar(prog, mode="determinate", length=260)
-        self.progress.grid(row=0, column=0, sticky="w")
-        self.progress_label = ttk.Label(prog, text=t("ready"))
-        self.progress_label.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        stats = ttk.Frame(actions)
+        stats.pack(side="right")
+        self.stat_labels = {}
+        for key, style in (("manual", "StatValue.TLabel"), ("checked", "StatValueAccent.TLabel"),
+                           ("total", "StatValue.TLabel")):
+            cell = ttk.Frame(stats)
+            cell.pack(side="right", padx=(22, 0))
+            value = ttk.Label(cell, text="0", style=style, anchor="e")
+            value.pack(anchor="e")
+            ttk.Label(cell, text=t(f"stat_{key}"), style="StatCaption.TLabel").pack(anchor="e")
+            self.stat_labels[key] = value
 
-        # Table list
-        frame = ttk.Frame(root, padding=(8, 6))
+        # Table list ---------------------------------------------------------------
+        frame = ttk.Frame(body)
         frame.grid(row=3, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(frame, columns=COLUMNS, show="headings", selectmode="extended")
         for col in COLUMNS:
-            self.tree.heading(col, text=t(f"col_{col}"), command=lambda c=col: self._sort(c))
-        self.tree.column("check", width=40, minwidth=40, stretch=False, anchor="center")
-        self.tree.column("table", width=420, minwidth=180)
-        self.tree.column("path", width=260, minwidth=80)
-        self.tree.column("rom", width=100, minwidth=70)
-        self.tree.column("status", width=380, minwidth=160)
-        self.tree.tag_configure("checked", background=GREEN)
-        self.tree.tag_configure("displays", background=RED)
-        self.tree.tag_configure("disabled", background=GREY, foreground=GREY_TEXT)
-        self.tree.tag_configure("normal", background=WHITE)
+            self.tree.heading(col, text=t(f"col_{col}"), command=lambda c=col: self._sort(c),
+                              anchor="center" if col == "check" else "w")
+        self.tree.column("check", width=48, minwidth=48, stretch=False, anchor="center")
+        self.tree.column("table", width=430, minwidth=180)
+        self.tree.column("path", width=220, minwidth=80)
+        self.tree.column("rom", width=110, minwidth=70)
+        self.tree.column("status", width=400, minwidth=160)
         vsb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(frame, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
-        vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
+        vsb.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+        hsb.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.empty_label = ttk.Label(frame, text=t("empty_list"), style="Muted.TLabel", justify="center")
         self.tree.bind("<Button-1>", self._on_click)
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<space>", self._on_space)
@@ -173,16 +193,59 @@ class App:
         self.menu.add_command(label=t("menu_view"), command=self._view_selected)
         self.menu.add_command(label=t("menu_open_folder"), command=self._open_folder_selected)
 
-        # Legend
-        legend = ttk.LabelFrame(root, text=t("legend"), padding=(8, 4))
-        legend.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 4))
-        for i, (color, key) in enumerate(((GREEN, "legend_green"), (WHITE, "legend_white"),
-                                          (RED, "legend_red"), (GREY, "legend_grey"))):
-            cell = ttk.Frame(legend)
-            cell.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 24), pady=1)
-            tk.Label(cell, width=3, background=color, relief="solid", borderwidth=1).pack(side="left")
-            ttk.Label(cell, text=t(key)).pack(side="left", padx=(6, 0))
-        ttk.Label(root, text=t("hint"), foreground="#555555").grid(row=5, column=0, sticky="w", padx=10, pady=(0, 8))
+        # Footer: legend; hint and progress --------------------------------------------
+        footer = ttk.Frame(body)
+        footer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        legend = ttk.Frame(footer)
+        legend.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.legend_labels = []
+        for key in ("checked", "normal", "displays", "disabled"):
+            label = ttk.Label(legend, text=t(f"legend_{key}"), compound="left", style="Muted.TLabel")
+            label.pack(side="left", padx=(0, 20))
+            self.legend_labels.append((key, label))
+        ttk.Label(footer, text=t("hint"), style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        prog = ttk.Frame(footer)
+        prog.grid(row=1, column=1, sticky="e", pady=(6, 0))
+        # Fixed width: long table names must not widen the window
+        self.progress_label = ttk.Label(prog, text=t("ready"), style="Muted.TLabel", anchor="e", width=60)
+        self.progress_label.pack(side="left", padx=(0, 10))
+        self.progress = ttk.Progressbar(prog, mode="determinate", length=200)
+        self.progress.pack(side="left")
+        self._restyle()
+
+    def _field_label(self, parent, row: int, text: str, hint: str | None) -> None:
+        cell = ttk.Frame(parent)
+        cell.grid(row=row, column=0, sticky="w", padx=(0, 16))
+        ttk.Label(cell, text=text, style="Body.TLabel").pack(anchor="w")
+        if hint:
+            ttk.Label(cell, text=hint, style="Muted.TLabel").pack(anchor="w")
+
+    def _restyle(self) -> None:
+        """Colors that depend on the light / dark theme."""
+        p = theme.current()
+        self.palette = p
+        self.tree.tag_configure("checked", background=p.row_checked, foreground=p.fg)
+        self.tree.tag_configure("displays", background=p.row_displays, foreground=p.fg)
+        self.tree.tag_configure("disabled", background=p.row_disabled, foreground=p.fg_disabled)
+        self.tree.tag_configure("normal", background=p.row_normal, foreground=p.fg)
+        colors = {"checked": (p.row_checked, p.mark_checked), "normal": (p.row_normal, p.mark_normal),
+                  "displays": (p.row_displays, p.mark_displays), "disabled": (p.row_disabled, p.mark_disabled)}
+        self.swatches = {}
+        for key, label in self.legend_labels:
+            self.swatches[key] = theme.swatch(*colors[key])
+            label.configure(image=self.swatches[key])
+        theme.style_title_bar(self.root, p.mode)
+
+    def _change_theme(self) -> None:
+        name = self.theme_var.get()
+        self.settings.theme = name
+        self.theme_btn.configure(text=t(f"theme_{name}"))
+        theme.apply(self.root, name)
+        self._restyle()
+        for editor in list(self.editors):
+            editor.restyle()
+        self._save_settings()
 
     ###########################################################################
     # Settings
@@ -316,7 +379,12 @@ class App:
     def _refresh_summary(self) -> None:
         checked = sum(1 for iid, v in self.checked.items() if v and self.entries[iid].selectable)
         manual = sum(1 for e in self.entries.values() if self._manual(e) is not None)
-        self.summary_label.configure(text=t("summary", total=len(self.entries), checked=checked, manual=manual))
+        for key, value in (("total", len(self.entries)), ("checked", checked), ("manual", manual)):
+            self.stat_labels[key].configure(text=str(value))
+        if self.entries:
+            self.empty_label.place_forget()
+        else:
+            self.empty_label.place(relx=0.5, rely=0.45, anchor="center")
 
     def _sort(self, col: str, keep: bool = False) -> None:
         prev_col, prev_desc = self.sort_state
@@ -425,7 +493,9 @@ class App:
                 self._render_row(iid)
                 self._refresh_summary()
 
-        PositionEditor(self.root, e.name, path, self._aspect_ratio(), self._manual(e), on_save, on_reset)
+        editor = PositionEditor(self.root, e.name, path, self._aspect_ratio(), self._manual(e), on_save, on_reset,
+                                on_close=lambda: self.editors.discard(editor))
+        self.editors.add(editor)
 
     ###########################################################################
     # Background work
@@ -511,7 +581,7 @@ class App:
 
     def _ev_scan_progress(self, i: int, n: int, name: str) -> None:
         self.progress.configure(maximum=max(n, 1), value=i)
-        self.progress_label.configure(text=t("scanning", i=i + 1, n=n, name=name))
+        self.progress_label.configure(text=t("scanning", i=i + 1, n=n, name=_short(name)))
 
     def _ev_scan_done(self, tables_dir: str, with_ini: bool, entries: list[TableEntry], cancelled: bool) -> None:
         self.scanned_dir = tables_dir
@@ -600,7 +670,7 @@ class App:
 
     def _ev_applied(self, iid: str, name: str, result: ApplyResult, is_manual: bool, done: int, n: int) -> None:
         self.progress.configure(value=done)
-        self.progress_label.configure(text=t("applying", i=done, n=n, name=name))
+        self.progress_label.configure(text=t("applying", i=done, n=n, name=_short(name)))
         e = self.entries.get(iid)
         if e is None:
             return
@@ -653,6 +723,17 @@ def main() -> None:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+    if sys.platform == "win32":
+        try:  # own taskbar entry and icon, not Python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("B2S.DMD.Placer")
+        except Exception:
+            pass
     root = tk.Tk()
+    try:
+        icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
+        root.iconphoto(True, tk.PhotoImage(master=root, file=icon))
+    except tk.TclError:
+        pass
     App(root)
     root.mainloop()

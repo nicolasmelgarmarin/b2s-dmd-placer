@@ -115,6 +115,7 @@ On Windows, `run.bat` does both (it creates a `.venv` the first time).
   run: process tables with other DMD sizes separately. Inside VPX the plugin
   uses the real size of the DMD of each table.
 * **Keep a backup**.
+* **Theme** (top right): light, dark, or the Windows setting (*system*).
 
 Settings (including the manual positions) are saved in `%APPDATA%\B2S-DMD-Placer\config.json` (Windows),
 `~/.config/B2S-DMD-Placer` (Linux) or `~/Library/Application Support`
@@ -158,3 +159,6 @@ the tests first. `B2S-DMD-Placer.exe --selftest` checks a build.
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)): the DMD detection is a port of
 Visual Pinball code, which is GPLv3+.
+
+The look comes from the [Sun Valley ttk theme](https://github.com/rdbende/Sun-Valley-ttk-theme)
+(`sv-ttk`, MIT license).

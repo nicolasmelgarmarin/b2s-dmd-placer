@@ -125,6 +125,7 @@ En Windows, `run.bat` hace las dos cosas (la primera vez crea un `.venv`).
   una pasada: procesa por separado las mesas con otro tamaño de DMD. Dentro de
   VPX el plugin usa el tamaño real del DMD de cada mesa.
 * **Copia de seguridad**.
+* **Tema** (arriba a la derecha): claro, oscuro o el de Windows (*system*).
 
 La configuración (incluidas las posiciones manuales) se guarda en `%APPDATA%\B2S-DMD-Placer\config.json`
 (Windows), `~/.config/B2S-DMD-Placer` (Linux) o
@@ -169,3 +170,6 @@ pasa los tests. `B2S-DMD-Placer.exe --selftest` comprueba un ejecutable.
 
 GPL-3.0 o posterior (ver [LICENSE](LICENSE)): la detección del DMD es una
 adaptación de código de Visual Pinball, que es GPLv3+.
+
+El aspecto viene del [tema Sun Valley para ttk](https://github.com/rdbende/Sun-Valley-ttk-theme)
+(`sv-ttk`, licencia MIT).

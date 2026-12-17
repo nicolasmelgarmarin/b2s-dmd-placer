@@ -55,6 +55,13 @@ class TestSettings(unittest.TestCase):
                 f.write(content)
             self.assertEqual(Settings.load(self.path), Settings())
 
+    def test_theme(self):
+        os.makedirs(os.path.dirname(self.path))
+        for value, expected in (("dark", "dark"), ("light", "light"), ("purple", "system"), (3, "system")):
+            with open(self.path, "w") as f:
+                json.dump({"theme": value}, f)
+            self.assertEqual(Settings.load(self.path).theme, expected)
+
     def test_missing(self):
         self.assertEqual(Settings.load(os.path.join(self.tmp.name, "nope", "c.json")), Settings())
 
