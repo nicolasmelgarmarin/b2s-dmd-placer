@@ -33,6 +33,26 @@ def _short(text: str, limit: int = 42) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+def _wheel_lines() -> int:
+    """Rows to scroll per mouse wheel notch: the Windows setting (3 by default)."""
+    global _WHEEL_LINES
+    if _WHEEL_LINES is None:
+        _WHEEL_LINES = 3
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                value = ctypes.c_uint(0)
+                # SPI_GETWHEELSCROLLLINES; 0xFFFFFFFF means "one page": use 10 rows
+                if ctypes.windll.user32.SystemParametersInfoW(0x0068, 0, ctypes.byref(value), 0):
+                    _WHEEL_LINES = 10 if value.value == 0xFFFFFFFF else max(1, min(int(value.value), 20))
+            except Exception:
+                pass
+    return _WHEEL_LINES
+
+
+_WHEEL_LINES: int | None = None
+
+
 def _max_workers() -> int:
     return max(1, min((os.cpu_count() or 2) - 1, 6))
 
@@ -55,12 +75,17 @@ class App:
         self.running = False
         self.sort_state: tuple[str, bool] = ("table", False)
         self.editors: set[PositionEditor] = set()
+        self._wheel_rest = 0.0     # fraction of a row left from the last wheel events
+        self._scroll_pending = 0   # rows still to scroll (animated)
+        self._scroll_job = None
 
         self._build()
         self._refresh_summary()
         self._update_view_button()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self._poll_events)
+        # The title bar color only takes once the window is on screen
+        self.root.after(150, lambda: theme.style_title_bar(self.root, theme.current().mode))
 
     ###########################################################################
     # Layout
@@ -104,18 +129,20 @@ class App:
 
         self.ini_var = tk.StringVar(value=self.settings.ini_path)
         self.dir_var = tk.StringVar(value=self.settings.tables_dir)
-        self._field_label(cfg, 1, t("ini_path"), t("ini_path_hint"))
-        self.ini_entry = ttk.Entry(cfg, textvariable=self.ini_var)
-        self.ini_entry.grid(row=1, column=1, sticky="ew", pady=4)
-        self.ini_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_ini)
-        self.ini_btn.grid(row=1, column=2, padx=(8, 0), pady=4, sticky="ew")
-        self.ini_clear_btn = ttk.Button(cfg, text=t("clear"), command=lambda: self.ini_var.set(""))
-        self.ini_clear_btn.grid(row=1, column=3, padx=(8, 0), pady=4, sticky="ew")
-        self._field_label(cfg, 2, t("tables_dir"), t("tables_dir_hint"))
+        # Tables folder first (required), then DmdDevice.ini (optional); created
+        # in this order so that Tab moves through them top to bottom
+        self._field_label(cfg, 1, t("tables_dir"), t("tables_dir_hint"))
         self.dir_entry = ttk.Entry(cfg, textvariable=self.dir_var)
-        self.dir_entry.grid(row=2, column=1, sticky="ew", pady=4)
+        self.dir_entry.grid(row=1, column=1, sticky="ew", pady=4)
         self.dir_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_dir)
-        self.dir_btn.grid(row=2, column=2, padx=(8, 0), pady=4, sticky="ew")
+        self.dir_btn.grid(row=1, column=2, padx=(8, 0), pady=4, sticky="ew")
+        self._field_label(cfg, 2, t("ini_path"), t("ini_path_hint"))
+        self.ini_entry = ttk.Entry(cfg, textvariable=self.ini_var)
+        self.ini_entry.grid(row=2, column=1, sticky="ew", pady=4)
+        self.ini_btn = ttk.Button(cfg, text=t("browse"), command=self._browse_ini)
+        self.ini_btn.grid(row=2, column=2, padx=(8, 0), pady=4, sticky="ew")
+        self.ini_clear_btn = ttk.Button(cfg, text=t("clear"), command=lambda: self.ini_var.set(""))
+        self.ini_clear_btn.grid(row=2, column=3, padx=(8, 0), pady=4, sticky="ew")
 
         self._field_label(cfg, 3, t("aspect"), None)
         opts = ttk.Frame(cfg)
@@ -133,7 +160,7 @@ class App:
         actions.grid(row=2, column=0, sticky="ew", pady=(14, 10))
         self.scan_btn = ttk.Button(actions, text=t("scan"), command=self._scan, width=14)
         self.scan_btn.pack(side="left")
-        self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply, style="Accent.TButton", width=16)
+        self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply, width=16)
         self.apply_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(actions, text=t("cancel"), command=self._cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=(8, 0))
@@ -180,7 +207,8 @@ class App:
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns", padx=(4, 0))
         hsb.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        self.empty_label = ttk.Label(frame, text=t("empty_list"), style="Muted.TLabel", justify="center")
+        self.empty_label = ttk.Label(frame, text=t("empty_list"), style="Empty.TLabel", justify="center")
+        self.tree.bind("<MouseWheel>", self._on_wheel)
         self.tree.bind("<Button-1>", self._on_click)
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<space>", self._on_space)
@@ -201,8 +229,8 @@ class App:
         legend.grid(row=0, column=0, columnspan=2, sticky="w")
         self.legend_labels = []
         for key in ("checked", "normal", "displays", "disabled"):
-            label = ttk.Label(legend, text=t(f"legend_{key}"), compound="left", style="Muted.TLabel")
-            label.pack(side="left", padx=(0, 20))
+            label = ttk.Label(legend, text=" " + t(f"legend_{key}"), compound="left", style="Legend.TLabel")
+            label.pack(side="left", padx=(0, 22))
             self.legend_labels.append((key, label))
         ttk.Label(footer, text=t("hint"), style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 0))
         prog = ttk.Frame(footer)
@@ -233,7 +261,7 @@ class App:
                   "displays": (p.row_displays, p.mark_displays), "disabled": (p.row_disabled, p.mark_disabled)}
         self.swatches = {}
         for key, label in self.legend_labels:
-            self.swatches[key] = theme.swatch(*colors[key])
+            self.swatches[key] = theme.swatch(*colors[key], size=18)
             label.configure(image=self.swatches[key])
         theme.style_title_bar(self.root, p.mode)
 
@@ -424,6 +452,38 @@ class App:
                 self._toggle([iid])
                 return "break"
         return None
+
+    def _on_wheel(self, event) -> str:
+        """Scrolls as many rows as Windows asks per wheel notch (3 by
+        default), one row at a time so the movement looks continuous."""
+        rows = self._wheel_rest - event.delta * _wheel_lines() / 120
+        whole = int(rows)
+        self._wheel_rest = rows - whole
+        if whole:
+            # Changing direction drops what was left in the other one
+            if self._scroll_pending and (self._scroll_pending > 0) != (whole > 0):
+                self._scroll_pending = 0
+            self._scroll_pending += whole
+            if self._scroll_job is None:
+                self._scroll_step()
+        return "break"
+
+    def _scroll_step(self) -> None:
+        pending = self._scroll_pending
+        if not pending:
+            self._scroll_job = None
+            return
+        # One row per step; faster when many rows are waiting (fast wheel)
+        count = max(1, abs(pending) // 4)
+        step = count if pending > 0 else -count
+        before = self.tree.yview()
+        self.tree.yview_scroll(step, "units")
+        if self.tree.yview() == before:  # top or bottom reached
+            self._scroll_pending = 0
+            self._scroll_job = None
+            return
+        self._scroll_pending -= step
+        self._scroll_job = self.root.after(12, self._scroll_step)
 
     def _on_space(self, _event) -> str:
         self._toggle(self.tree.selection())

@@ -2,7 +2,7 @@
 import unittest
 
 from b2s_dmd_placer.detect import Rect
-from b2s_dmd_placer.editor import MIN_SIZE, clamp_rect, drag_rect
+from b2s_dmd_placer.editor import MIN_SIZE, clamp_rect, drag_rect, fit_ratio, resize_keep_ratio
 
 IW, IH = 1920, 1080
 START = Rect(160, 572, 1600, 400)
@@ -52,3 +52,32 @@ class TestDragRect(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRatio(unittest.TestCase):
+    def test_fit_ratio_too_tall(self):
+        # 1500x451 is taller than 4:1: same width, lower, centered vertically
+        self.assertEqual(fit_ratio(Rect(201, 552, 1500, 451), 4.0, IW, IH), Rect(201, 590, 1500, 375))
+
+    def test_fit_ratio_too_wide(self):
+        # 1800x300 is wider than 4:1: same height, narrower, centered horizontally
+        self.assertEqual(fit_ratio(Rect(60, 600, 1800, 300), 4.0, IW, IH), Rect(360, 600, 1200, 300))
+
+    def test_fit_ratio_already_fits(self):
+        self.assertEqual(fit_ratio(START, 4.0, IW, IH), START)
+        r = fit_ratio(Rect(0, 0, 1001, 333), 3.0, IW, IH)
+        self.assertEqual(r, Rect(1, 0, 999, 333))  # centered: the spare pixels split
+
+    def test_fit_ratio_result_has_ratio(self):
+        for r in (Rect(10, 10, 700, 700), Rect(0, 0, 1920, 1080), Rect(100, 900, 1000, 101)):
+            f = fit_ratio(r, 4.0, IW, IH)
+            self.assertAlmostEqual(f.w / f.h, 4.0, delta=0.05)
+            # inside the original rectangle
+            self.assertTrue(r.x <= f.x and f.x + f.w <= r.x + r.w and r.y <= f.y and f.y + f.h <= r.y + r.h)
+
+    def test_resize_keep_ratio(self):
+        self.assertEqual(resize_keep_ratio(START, 1200, None, 4.0, IW, IH), Rect(160, 572, 1200, 300))
+        self.assertEqual(resize_keep_ratio(START, None, 200, 4.0, IW, IH), Rect(160, 572, 800, 200))
+        # Too big for the image: reduced to it, moved inside when needed
+        self.assertEqual(resize_keep_ratio(START, 5000, None, 4.0, IW, IH), Rect(0, 572, 1920, 480))
+        self.assertEqual(resize_keep_ratio(Rect(100, 900, 400, 100), 2000, None, 4.0, IW, IH), Rect(0, 600, 1920, 480))

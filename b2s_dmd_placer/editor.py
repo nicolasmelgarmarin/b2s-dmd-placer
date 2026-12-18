@@ -6,6 +6,7 @@ detection."""
 
 from __future__ import annotations
 
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -87,6 +88,58 @@ def drag_rect(start: Rect, mode: str, dx: int, dy: int, iw: int, ih: int, ratio:
     return clamp_rect(Rect(left, top, right - left, bottom - top), iw, ih)
 
 
+def _work_area(window: tk.Misc) -> tuple[int, int, int, int] | None:
+    """Work area (without the taskbar) of the monitor showing a window, on Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+        hwnd = user32.GetParent(window.winfo_id())
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        r = info.rcWork
+        return r.left, r.top, r.right, r.bottom
+    except Exception:
+        return None
+
+
+def fit_ratio(r: Rect, ratio: float, iw: int, ih: int) -> Rect:
+    """The biggest rectangle with the ratio (width / height) inside r, centered
+    on it (as the automatic detection does)."""
+    if r.w / r.h > ratio:   # too wide: narrower
+        w, h = round(r.h * ratio), r.h
+    else:                   # too tall: lower
+        w, h = r.w, round(r.w / ratio)
+    w, h = max(MIN_SIZE, w), max(MIN_SIZE, h)
+    return clamp_rect(Rect(r.x + (r.w - w) // 2, r.y + (r.h - h) // 2, w, h), iw, ih)
+
+
+def resize_keep_ratio(r: Rect, w: int | None, h: int | None, ratio: float, iw: int, ih: int) -> Rect:
+    """r with a new width (or height), the other side following the ratio;
+    same top left corner, reduced if it doesn't fit in the image."""
+    if w is not None:
+        h = round(w / ratio)
+    else:
+        w = round(h * ratio)
+    if w > iw:
+        w, h = iw, round(iw / ratio)
+    if h > ih:
+        w, h = round(ih * ratio), ih
+    return clamp_rect(Rect(r.x, r.y, max(MIN_SIZE, w), max(MIN_SIZE, h)), iw, ih)
+
+
 class PositionEditor:
     def __init__(self, parent: tk.Misc, name: str, b2s_path: str, aspect_ratio: float,
                  manual: ManualPosition | None,
@@ -147,7 +200,7 @@ class PositionEditor:
             self.vars[key] = var
         self.keep_ratio = tk.BooleanVar(value=False)
         ttk.Checkbutton(controls, text=t("editor_keep_ratio") + f" ({aspect_ratio:g}:1)",
-                        variable=self.keep_ratio).pack(side="left", padx=(4, 0))
+                        variable=self.keep_ratio, command=self._keep_ratio_changed).pack(side="left", padx=(4, 0))
         self.state_label = ttk.Label(controls, style="Muted.TLabel")
         self.state_label.pack(side="right")
 
@@ -160,9 +213,10 @@ class PositionEditor:
         self.reset_btn = ttk.Button(buttons, text=t("editor_reset"), command=self.reset, state="disabled")
         self.reset_btn.pack(side="right", padx=(0, 8))
         self.save_btn = ttk.Button(buttons, text=t("editor_save"), command=self.save, state="disabled",
-                                   style="Accent.TButton", width=10)
+                                   width=10)
         self.save_btn.pack(side="right", padx=(0, 8))
         self.restyle()
+        self._center_on_parent()
 
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_motion)
@@ -211,13 +265,14 @@ class PositionEditor:
             return
         self.image = image
         screen_w, screen_h = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-        self.scale = min(1.0, screen_w * 0.85 / image.width, screen_h * 0.62 / image.height)
+        self.scale = min(1.0, screen_w * 0.75 / image.width, screen_h * 0.56 / image.height)
         cw, ch = max(1, round(image.width * self.scale)), max(1, round(image.height * self.scale))
         shown = image.convert("RGB").resize((cw, ch), Image.LANCZOS) if self.scale < 1 else image.convert("RGB")
         self.photo = ImageTk.PhotoImage(shown)
         self.canvas.configure(width=cw, height=ch)
         self.canvas.create_image(0, 0, image=self.photo, anchor="nw")
         self.image_label.configure(text=t("editor_image", w=image.width, h=image.height))
+        self._center_on_parent()  # its size changed with the image
         if self.saved is not None:
             if (self.saved.image_w, self.saved.image_h) == (image.width, image.height):
                 self._set_rect(self.saved.rect, modified=False)
@@ -278,6 +333,23 @@ class PositionEditor:
         self._updating_fields = False
         self._draw()
         self._refresh_state()
+
+    def _center_on_parent(self) -> None:
+        """Places the window over the center of the main window, inside the screen."""
+        try:
+            self.win.update_idletasks()
+            top = self.parent.winfo_toplevel()
+            w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+            x = top.winfo_rootx() + (top.winfo_width() - w) // 2
+            y = top.winfo_rooty() + (top.winfo_height() - h) // 2
+            area = _work_area(top)  # keep it on the monitor of the main window
+            if area is not None:
+                left, upper, right, lower = area
+                x = max(left, min(x, right - w))
+                y = max(upper, min(y, lower - h - 40))  # 40: title bar
+            self.win.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
 
     def restyle(self) -> None:
         """Colors that depend on the light / dark theme."""
@@ -358,11 +430,26 @@ class PositionEditor:
         except ValueError:
             self._set_rect(self.rect, modified=self.modified)  # restore the fields
             return
-        new = clamp_rect(Rect(*values), self.image.width, self.image.height)
+        iw, ih = self.image.width, self.image.height
+        new = clamp_rect(Rect(*values), iw, ih)
+        if self.keep_ratio.get() and (new.w, new.h) != (self.rect.w, self.rect.h):
+            # The side typed sets the other one
+            if new.w != self.rect.w:
+                new = resize_keep_ratio(new, new.w, None, self.aspect_ratio, iw, ih)
+            else:
+                new = resize_keep_ratio(new, None, new.h, self.aspect_ratio, iw, ih)
         if new != self.rect:
             self._set_rect(new)
         else:
             self._set_rect(self.rect, modified=self.modified)
+
+    def _keep_ratio_changed(self) -> None:
+        """Checking 'keep the ratio' fits the current rectangle to it at once."""
+        if not self.keep_ratio.get() or self.rect is None or self.image is None:
+            return
+        new = fit_ratio(self.rect, self.aspect_ratio, self.image.width, self.image.height)
+        if new != self.rect:
+            self._set_rect(new)
 
     # Actions ----------------------------------------------------------------
 

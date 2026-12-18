@@ -70,9 +70,12 @@ table.
 Select a table and press **View / edit position…** (or right click it). The
 score view image opens with the DMD area as a red rectangle:
 
+![Position editor](docs/editor.png)
+
 * drag the rectangle to move it, drag its handles to resize it, or type the
-  values; arrow keys move it by 1 pixel (Shift: 10); *Keep the DMD aspect
-  ratio* keeps the proportion while resizing;
+  values; arrow keys move it by 1 pixel (Shift: 10);
+* *Keep the DMD aspect ratio* fits the rectangle to the DMD proportion as soon
+  as it is checked, and keeps it while resizing or typing a width or height;
 * the blue dashed rectangle is the automatic detection, for reference;
 * **Save** keeps it as the table's **manual position**: when applying
   changes, that table uses it instead of the automatic detection (and it is

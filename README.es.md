@@ -76,10 +76,14 @@ Selecciona una mesa y pulsa **View / edit position…** (o clic derecho sobre
 ella). Se abre la imagen de la 3ª pantalla con la zona del DMD en un
 rectángulo rojo:
 
+![Editor de posición](docs/editor.png)
+
 * arrastra el rectángulo para moverlo, arrastra sus tiradores para
   redimensionarlo, o escribe los valores; las flechas lo mueven 1 píxel
-  (con Mayúsculas, 10); *Keep the DMD aspect ratio* mantiene la proporción al
-  redimensionar;
+  (con Mayúsculas, 10);
+* *Keep the DMD aspect ratio* ajusta el rectángulo a la proporción del DMD en
+  cuanto se marca, y la mantiene al redimensionar o al escribir el ancho o el
+  alto;
 * el rectángulo azul discontinuo es la detección automática, como referencia;
 * **Save** lo guarda como **posición manual** de la mesa: al aplicar los
   cambios, esa mesa la usa en lugar de la detección automática (y sale
