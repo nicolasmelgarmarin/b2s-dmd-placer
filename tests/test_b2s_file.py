@@ -5,7 +5,8 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from b2s_dmd_placer.b2s_file import (B2SError, ManualPosition, apply_displays, backup_path, detect_dmd_rect,
-                                     detect_on_image, extract_dmd_image, load_dmd_image, process_b2s, validate)
+                                     detect_on_image, extract_dmd_image, is_score_view_dmd, load_dmd_image,
+                                     process_b2s, validate)
 from b2s_dmd_placer.detect import Rect
 
 from .helpers import directb2s, png_bytes
@@ -43,10 +44,30 @@ class TestApplyDisplays(unittest.TestCase):
                '    <DMD Target="ScoreView" X="5" Y="6" W="7" H="8">\r\n      <GlassImage Value="QUJD"/>\r\n    </DMD>\r\n'
                '  </Displays>')
         out = apply_displays(directb2s(png_bytes(8, 8), displays=old), RECT)
-        (dmd,) = dmds(out)
-        self.assertEqual(dmd.get("X"), "160")
+        backglass, score_view = dmds(out)
+        # The backglass display is kept as it was, the score view one is replaced
+        self.assertEqual(dict(backglass.attrib), {"Target": "Backglass", "X": "1", "Y": "2", "W": "3", "H": "4"})
+        self.assertEqual((score_view.get("Target"), score_view.get("X")), ("ScoreView", "160"))
         self.assertEqual(out.count(b"<Displays>"), 1)
         self.assertNotIn(b"GlassImage", out)
+        self.assertIn(b'<DMD Target="Backglass" X="1" Y="2" W="3" H="4"/>', out)  # byte for byte
+
+    def test_backglass_dmds_kept(self):
+        # Without Target, or with another one, the plugin shows a DMD on the backglass: kept
+        old = ('  <Displays>\r\n    <DMD X="1" Y="2" W="3" H="4"/>\r\n    <DMD Target=\'backglass\' X="5" Y="6" W="7" H="8"/>\r\n'
+               '    <DMD Target="SCOREVIEW" X="9" Y="9" W="9" H="9"/>\r\n    <DMD Target="ScoreView" X="8" Y="8" W="8" H="8"/>\r\n'
+               '  </Displays>')
+        out = apply_displays(directb2s(png_bytes(8, 8), displays=old), RECT)
+        self.assertEqual([(d.get("Target"), d.get("X")) for d in dmds(out)],
+                         [(None, "1"), ("backglass", "5"), ("ScoreView", "160")])
+        self.assertEqual(apply_displays(out, RECT), out)  # idempotent
+
+    def test_is_score_view_dmd(self):
+        self.assertTrue(is_score_view_dmd(b'<DMD Target="ScoreView" X="1"/>'))
+        self.assertTrue(is_score_view_dmd(b"<DMD X='1' Target = 'scoreview'>"))
+        self.assertFalse(is_score_view_dmd(b'<DMD Target="Backglass"/>'))
+        self.assertFalse(is_score_view_dmd(b'<DMD X="1"/>'))
+        self.assertFalse(is_score_view_dmd(b'<DMD X="1"><Glass Target="ScoreView"/></DMD>'))
 
     def test_replace_keeps_other_children(self):
         old = '  <Displays>\r\n    <Other A="1"/>\r\n    <DMD Target="ScoreView" X="5" Y="6" W="7" H="8"/>\r\n  </Displays>'

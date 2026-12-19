@@ -188,7 +188,9 @@ class DmdDeviceIni:
 ###############################################################################
 # .directb2s inspection
 
-_DISPLAYS_RE = re.compile(rb"<Displays[\s/>]")
+# A <DMD> display on the score view (the plugin's <Displays> section); backglass ones don't count
+# (as the plugin reads it: attribute name as is, value in any case)
+_SCORE_VIEW_DMD_RE = re.compile(rb"""<DMD\b[^>]*?\bTarget\s*=\s*(["'])(?i:scoreview)\1""")
 _DMD_IMAGE_RE = re.compile(rb'<DMDImage\s[^>]*?Value\s*=\s*"[^"]')
 
 
@@ -211,7 +213,7 @@ def inspect_b2s(path: str) -> B2SInfo:
                 if mm.find(b"<DirectB2SData") < 0:
                     return B2SInfo(error="not_b2s")
                 return B2SInfo(has_dmd_image=_DMD_IMAGE_RE.search(mm) is not None,
-                               has_displays=_DISPLAYS_RE.search(mm) is not None)
+                               has_displays=_SCORE_VIEW_DMD_RE.search(mm) is not None)
     except ValueError:  # mmap of an empty file
         return B2SInfo(error="not_b2s")
     except OSError as e:

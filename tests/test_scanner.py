@@ -147,7 +147,13 @@ class TestInspectB2S(unittest.TestCase):
             info = inspect_b2s(self.write(d, directb2s(png, displays='  <Displays>\r\n    <DMD Target="ScoreView" X="1" Y="1" W="1" H="1"/>\r\n  </Displays>')))
             self.assertEqual((info.has_dmd_image, info.has_displays), (True, True))
             info = inspect_b2s(self.write(d, directb2s(png, displays="  <Displays/>")))
+            self.assertFalse(info.has_displays)  # no score view DMD in it
+            info = inspect_b2s(self.write(d, directb2s(png, displays='  <Displays>\r\n    <DMD Target="Backglass" X="1" Y="1" W="1" H="1"/>\r\n  </Displays>')))
+            self.assertFalse(info.has_displays)  # a backglass DMD only
+            info = inspect_b2s(self.write(d, directb2s(png, displays="  <Displays>\r\n    <DMD X='1' Target = 'scoreview' />\r\n  </Displays>")))
             self.assertTrue(info.has_displays)
+            info = inspect_b2s(self.write(d, directb2s(png, displays="  <Displays>\r\n    <DMD target='ScoreView'/>\r\n  </Displays>")))
+            self.assertFalse(info.has_displays)  # 'target' is not the plugin's attribute
             info = inspect_b2s(self.write(d, b'<DirectB2SData>\n<Images><DMDImage Value="" /></Images>\n</DirectB2SData>'))
             self.assertFalse(info.has_dmd_image)
             self.assertEqual(inspect_b2s(self.write(d, b"")).error, "not_b2s")
@@ -169,7 +175,7 @@ class TestFindAndScan(unittest.TestCase):
                 "Gamma.vpx": b'Const cGameName = "gamma"\n',
                 "Gamma.directb2s": directb2s(None),                 # no DMD image
                 "Delta.vpx": b'Const cGameName = "delta"\n',
-                "Delta.directb2s": directb2s(png, displays="  <Displays/>"),
+                "Delta.directb2s": directb2s(png, displays='  <Displays>\r\n    <DMD Target="ScoreView" X="1" Y="1" W="1" H="1"/>\r\n  </Displays>'),
                 "sub/Epsilon.vpx": b'Sub Init\nEnd Sub\n',          # no ROM, in a subfolder
                 "sub/Epsilon.directb2s": directb2s(png),
                 "Orphan.directb2s": directb2s(png),                  # backglass without table: ignored

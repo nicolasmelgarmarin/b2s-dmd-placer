@@ -5,6 +5,36 @@
 Añade la **ventana DMD de la 3ª pantalla** del plugin B2S de Visual Pinball
 10.9 a tus ficheros `.directb2s`, para todas las mesas de una vez.
 
+> **Es para la 3ª pantalla, la del full DMD ("score view")**: el DMD se coloca
+> sobre la imagen de la score view que el `.directb2s` muestra en esa
+> pantalla, **no en la pantalla del backglass**. Está pensada para cabinets con
+> una pantalla dedicada al DMD (normalmente un LCD pequeño bajo el backglass)
+> que muestra una imagen con el DMD dentro. La imagen del backglass no se
+> toca.
+
+## Uso rápido
+
+1. **Descarga** `B2S-DMD-Placer.exe` de la
+   [página de releases](https://github.com/nicolasmelgarmarin/b2s-dmd-placer/releases)
+   y ejecútalo (no necesita instalación).
+2. **Tables folder**: elige la carpeta donde están las mesas (`.vpx`) con sus
+   backglass (`.directb2s`). También se escanean las subcarpetas, así que
+   sirve la organización de VPX 10.9 (una carpeta por mesa).
+3. **DmdDevice.ini file** (opcional): si vienes de VPX 10.8, seguramente ya
+   tenías la ventana del DMD ajustada en la 3ª pantalla, y eso se guardaba en
+   `DmdDevice.ini` (normalmente en `VisualPinball\VPinMAME\`). Si lo indicas,
+   la aplicación marca las mesas que ya tenían ajustada la score view.
+4. Pulsa **Scan tables**: se listan todas las mesas, y las que están en
+   `DmdDevice.ini` aparecen ya marcadas.
+5. **Revisa** qué mesas quieres modificar (márcalas o desmárcalas) y, donde
+   haga falta, ajusta a mano la posición y el tamaño del DMD con
+   **View / edit position…**.
+6. Pulsa **Apply changes** para modificar las mesas marcadas (por defecto se
+   guarda una copia de seguridad de cada fichero).
+
+Después, en VPX 10.9, asegúrate de que el plugin B2S tiene
+[prioridad en la 3ª pantalla](#ajuste-de-vpx-109-dar-prioridad-al-plugin-b2s-en-la-3ª-pantalla).
+
 ![Captura](docs/screenshot.png)
 
 ## El problema
@@ -75,9 +105,10 @@ la imagen, priorizando los anchos y centrados, y lo ajusta a la proporción del
 DMD.
 
 Solo se inserta esa sección, antes de `</DirectB2SData>`: el resto del fichero
-queda idéntico byte a byte. Si el fichero ya tiene sección `<Displays>`, se
-sustituyen sus elementos `<DMD>` (los demás se conservan, como hace el
-plugin).
+queda idéntico byte a byte. Si el fichero ya tiene sección `<Displays>`, solo
+se sustituyen sus `<DMD>` de la **3ª pantalla** (`Target="ScoreView"`): un DMD
+colocado en la pantalla del backglass, y cualquier otro elemento, se conserva
+tal cual.
 
 ## Qué mesas se marcan
 
@@ -103,7 +134,7 @@ La aplicación está en inglés.
 |---|---|
 | Verde | Marcada: se modificará al aplicar los cambios |
 | Blanco | Sin marcar: ROM no encontrada en `DmdDevice.ini` (se puede marcar a mano) |
-| Rojo | Ya tiene sección `<Displays>`, sin marcar (si se marca, se sustituye) |
+| Rojo | Ya tiene un DMD en la 3ª pantalla, sin marcar (si se marca, se sustituye) |
 | Gris | Sin `.directb2s`, o sin imagen de 3ª pantalla: no se puede modificar |
 
 Haz clic en la columna ✓ (o pulsa espacio, o doble clic) para marcar o

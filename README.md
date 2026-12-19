@@ -5,6 +5,36 @@
 Adds the **score view DMD window** of the Visual Pinball 10.9 B2S plugin to
 your `.directb2s` backglass files, for all your tables at once.
 
+> **It is for the third screen, the full DMD one ("score view")**: the DMD is
+> placed on the score view image that the `.directb2s` shows on that screen,
+> **not on the backglass screen**. It is meant for cabinets with a dedicated
+> DMD screen (usually a small LCD under the backglass) that shows an image
+> with the DMD inside it. The backglass image is left as it is.
+
+## Quick usage
+
+1. **Download** `B2S-DMD-Placer.exe` from the
+   [releases page](https://github.com/nicolasmelgarmarin/b2s-dmd-placer/releases)
+   and run it (no installation needed).
+2. **Tables folder**: choose the folder with your tables (`.vpx`) and their
+   backglasses (`.directb2s`). Subfolders are scanned too, so the VPX 10.9
+   layout (one folder per table) works.
+3. **DmdDevice.ini file** (optional): if you come from VPX 10.8, the DMD
+   window of your tables was probably already placed on the third screen, and
+   that is stored in `DmdDevice.ini` (usually in `VisualPinball\VPinMAME\`).
+   Choose it and the application checks the tables that already had their
+   score view DMD set up.
+4. Press **Scan tables**: every table is listed, and the ones found in
+   `DmdDevice.ini` are already checked.
+5. **Review** which tables to modify (check or uncheck them), and adjust the
+   position and size of the DMD by hand where needed with
+   **View / edit position…**.
+6. Press **Apply changes** to modify the checked tables (a backup of each
+   file is kept by default).
+
+Then, in VPX 10.9, make sure the B2S plugin has
+[priority on the score view](#vpx-109-setting-give-the-b2s-plugin-priority-on-the-score-view).
+
 ![Screenshot](docs/screenshot.png)
 
 ## The problem
@@ -72,8 +102,9 @@ the button gives inside VPX. It looks for the largest dark rectangle of the
 image, favoring wide and centered ones, and fits it to the DMD aspect ratio.
 
 Only that section is inserted, before `</DirectB2SData>`: the rest of the file
-is kept byte for byte. If the file already has a `<Displays>` section, its
-`<DMD>` elements are replaced (other elements are kept, as the plugin does).
+is kept byte for byte. If the file already has a `<Displays>` section, only
+its **score view** `<DMD>` elements (`Target="ScoreView"`) are replaced: a DMD
+placed on the backglass screen, and any other element, is kept as it is.
 
 ## Which tables are selected
 
@@ -96,7 +127,7 @@ table's folder, relative to the chosen one.
 |---|---|
 | Green | Checked: modified when applying changes |
 | White | Not checked: ROM not found in `DmdDevice.ini` (can be checked by hand) |
-| Red | Already has a `<Displays>` section, unchecked (checking it replaces it) |
+| Red | Already has a score view DMD, unchecked (checking it replaces it) |
 | Grey | No `.directb2s`, or no score view image in it: can't be modified |
 
 Click the ✓ column (or press space, or double click) to check or uncheck a

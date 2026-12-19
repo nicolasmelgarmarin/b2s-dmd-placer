@@ -49,6 +49,15 @@ _DMD_IMAGE_RE = re.compile(rb'<DMDImage\s[^>]*?Value\s*=\s*"([^"]*)"')
 _CLOSING_ROOT = b"</DirectB2SData>"
 _DISPLAYS_BLOCK_RE = re.compile(rb"<Displays\b[^>]*?(/>|>(.*?)</Displays\s*>)", re.DOTALL)
 _DMD_ELEMENT_RE = re.compile(rb"[ \t]*<DMD\b(?:[^>]*?/>|[^>]*?>.*?</DMD\s*>)[ \t]*(?:\r?\n)?", re.DOTALL)
+_TARGET_ATTR_RE = re.compile(rb"""\bTarget\s*=\s*(["'])(.*?)\1""", re.DOTALL)
+
+
+def is_score_view_dmd(element: bytes) -> bool:
+    """True for a <DMD> element shown on the score view: as the plugin reads it, Target="ScoreView"
+    (any case); without Target, or with another one, it is on the backglass."""
+    start_tag = element[:element.find(b">") + 1]
+    m = _TARGET_ATTR_RE.search(start_tag)
+    return m is not None and m.group(2).lower() == b"scoreview"
 
 
 def _check_encoding(data: bytes) -> None:
@@ -115,7 +124,8 @@ def apply_displays(data: bytes, rect: Rect) -> bytes:
     block = _DISPLAYS_BLOCK_RE.search(data)
     if block is not None:
         inner = block.group(2) or b""
-        inner = _DMD_ELEMENT_RE.sub(b"", inner)
+        # Only the score view displays are replaced: the backglass ones (and anything else) are kept
+        inner = _DMD_ELEMENT_RE.sub(lambda m: b"" if is_score_view_dmd(m.group(0).lstrip()) else m.group(0), inner)
         if inner.strip():
             # Keep the other children of the section, add the display after them
             inner = inner.rstrip(b" \t\r\n") + nl + ind + ind + dmd + nl + ind
