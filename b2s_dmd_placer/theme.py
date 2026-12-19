@@ -34,6 +34,7 @@ class Palette:
     row_checked: str
     row_displays: str
     row_disabled: str
+    row_selected: str
     fg_disabled: str
     # legend swatch borders (stronger version of the row colors)
     mark_checked: str
@@ -52,7 +53,7 @@ class Palette:
 LIGHT = Palette(
     mode="light", bg="#ebebeb", fg="#1c1c1c", muted="#5f5f5f", accent="#005fb8",
     table="#ffffff", border="#cfcfcf",
-    row_normal="#ffffff", row_checked="#c2e5cb", row_displays="#f6c6cc", row_disabled="#e1e1e1",
+    row_normal="#ffffff", row_checked="#c2e5cb", row_displays="#f6c6cc", row_disabled="#e1e1e1", row_selected="#99c9f0",
     fg_disabled="#888888",
     mark_checked="#2a9446", mark_displays="#c9303c", mark_normal="#8c8c8c", mark_disabled="#a8a8a8",
     canvas_bg="#dcdcdc", ok="#1a7f37", warn="#b35c00", error="#c42b1c",
@@ -61,7 +62,7 @@ LIGHT = Palette(
 DARK = Palette(
     mode="dark", bg="#1f1f1f", fg="#fafafa", muted="#a3a3a3", accent="#57c8ff",
     table="#2b2b2b", border="#3d3d3d",
-    row_normal="#2b2b2b", row_checked="#264d33", row_displays="#5c2b33", row_disabled="#242424",
+    row_normal="#2b2b2b", row_checked="#264d33", row_displays="#5c2b33", row_disabled="#242424", row_selected="#1f5a8f",
     fg_disabled="#737373",
     mark_checked="#3fb950", mark_displays="#f85149", mark_normal="#9a9a9a", mark_disabled="#555555",
     canvas_bg="#151515", ok="#3fb950", warn="#e3a23b", error="#ff6b5e",
@@ -317,6 +318,8 @@ def apply(root: tk.Tk, preference: str) -> Palette:
     # Roomier table rows and headings
     linespace = tkfont.nametofont(body, root).metrics("linespace") if body != "TkDefaultFont" else 16
     style.configure("Treeview", rowheight=linespace + 14)
+    # Selected row: blue, distinct from every row color (the theme's grey is the disabled one)
+    style.map("Treeview", background=[("selected", p.row_selected)], foreground=[("selected", p.fg)])
     style.configure("Treeview.Heading", font=strong, padding=(8, 0, 0, 0))  # text off the column separator
     style.configure("Legend.TLabel", font=body)
     style.configure("Empty.TLabel", font=body, foreground=p.muted, background=p.table)

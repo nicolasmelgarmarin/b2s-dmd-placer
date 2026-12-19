@@ -6,6 +6,7 @@ detection."""
 
 from __future__ import annotations
 
+import queue
 import sys
 import threading
 import tkinter as tk
@@ -217,6 +218,7 @@ class PositionEditor:
         self.save_btn.pack(side="right", padx=(0, 8))
         self.restyle()
         self._center_on_parent()
+        self._take_focus()
 
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_motion)
@@ -225,16 +227,32 @@ class PositionEditor:
         for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.win.bind(f"<{key}>", lambda _e, dx=dx, dy=dy: self._nudge(dx, dy))
             self.win.bind(f"<Shift-{key}>", lambda _e, dx=dx, dy=dy: self._nudge(dx * 10, dy * 10))
+        self.win.bind("<Escape>", lambda _e: self.close())
 
+        # Results of the loading thread, run by the UI thread: Tk must only be used from the thread
+        # that created it (calling it from the loading thread could hang the whole application)
+        self._results: queue.Queue = queue.Queue()
+        self.win.after(50, self._poll_results)
         threading.Thread(target=self._load, daemon=True).start()
 
     # Loading ----------------------------------------------------------------
 
     def _later(self, fn) -> None:
+        """From the loading thread: runs fn in the UI thread (never touches Tk itself)."""
+        self._results.put(fn)
+
+    def _poll_results(self) -> None:
         try:
-            self.win.after(0, fn)
-        except (tk.TclError, RuntimeError):
-            pass  # window closed meanwhile
+            if not self.win.winfo_exists():
+                return  # closed: the loading thread's results are dropped
+        except tk.TclError:
+            return
+        try:
+            while True:
+                self._results.get_nowait()()
+        except queue.Empty:
+            pass
+        self.win.after(50, self._poll_results)
 
     def _load(self) -> None:
         try:
@@ -351,6 +369,19 @@ class PositionEditor:
         except tk.TclError:
             pass
 
+    def _take_focus(self) -> None:
+        """Brings the window to the front with the keyboard focus (Esc, arrow keys), also once
+        it is shown: Windows may not give the focus to a new window by itself."""
+        def take() -> None:
+            try:
+                if self.win.winfo_exists():
+                    self.win.lift()
+                    self.win.focus_force()
+            except tk.TclError:
+                pass
+        take()
+        self.win.after(150, take)
+
     def restyle(self) -> None:
         """Colors that depend on the light / dark theme."""
         if not self.win.winfo_exists():
@@ -461,8 +492,7 @@ class PositionEditor:
         self.saved = manual
         self.saved_mismatch = False
         self.modified = False
-        self.message.configure(text="")
-        self._refresh_state()
+        self.close()  # saved: nothing left to do here
 
     def reset(self) -> None:
         if self.saved is not None:
@@ -486,12 +516,12 @@ class PositionEditor:
             self._refresh_state()
 
     def close(self) -> None:
+        if not self.win.winfo_exists():
+            return
         if self.modified and self.rect is not None:
-            answer = messagebox.askyesnocancel(t("editor_unsaved_title"), t("editor_unsaved"), parent=self.win)
-            if answer is None:
+            if not messagebox.askyesno(t("editor_unsaved_title"), t("editor_unsaved"), parent=self.win,
+                                       icon="warning", default="no"):
                 return
-            if answer:
-                self.save()
         self.win.destroy()
         if self.on_close is not None:
             self.on_close()

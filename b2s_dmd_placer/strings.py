@@ -42,11 +42,20 @@ TEXT: dict[str, str] = {
     "stat_total": "tables",
     "stat_checked": "checked",
     "stat_manual": "manual positions",
+    "filter": "Filter",
+    "filter_hint": "Table name or ROM  ·  Ctrl+F  ·  On the list, type a letter to jump to a table",
+    "filter_count": "{shown} of {total} tables shown",
+    "empty_filter": "No table matches the filter.",
     "empty_list": "No tables yet.\nChoose the tables folder and press 'Scan tables'.",
     "ready": "Ready.",
     "scanning": "Scanning {i}/{n}: {name}",
     "scan_done": "Scan finished: {n} tables.",
     "scan_done_no_ini": "Scan finished: {n} tables (no DmdDevice.ini: none checked automatically).",
+    "session_loaded": "Last list loaded: {n} tables (scanned {date}). Scan again to refresh it.",
+    "rescan_title": "Scan the tables again",
+    "rescan_confirm": "The list will be reloaded from the files.\n\n"
+                      "Check marks and statuses not applied to the directb2s files yet will be lost "
+                      "(manual positions are kept).\n\nScan again?",
     "scan_cancelled": "Scan cancelled.",
     "listing": "Looking for tables…",
     "applying": "Modifying {i}/{n}: {name}",
@@ -85,6 +94,7 @@ TEXT: dict[str, str] = {
     "confirm_apply": "A <Displays> section will be added to {n} directb2s files{replace}.\n{manual}\n{backup}\n\nApply the changes?",
     "confirm_replace": " (the existing section of {n} will be replaced)",
     "confirm_manual": "{n} of them use a manual position.\n",
+    "confirm_hidden": "{n} of them are hidden by the filter.\n",
     "confirm_backup_on": "A copy of each original file is kept as .directb2s.bak (an existing one is kept as is).",
     "confirm_backup_off": "WARNING: no backup will be kept.",
     "result_title": "Result",
@@ -101,7 +111,7 @@ TEXT: dict[str, str] = {
     "editor_detecting": "Detecting the DMD area…",
     "editor_help": "Drag the red rectangle to move it, drag its handles to resize it. "
                    "Arrow keys move it by 1 pixel (Shift: 10). The blue dashed rectangle is the automatic detection. "
-                   "Save keeps it as this table's manual position, used instead of the detection.",
+                   "Save keeps it as this table's manual position, used instead of the detection, and closes. Esc closes.",
     "editor_keep_ratio": "Keep the DMD aspect ratio",
     "editor_save": "Save",
     "editor_reset": "Reset to automatic",
@@ -111,7 +121,7 @@ TEXT: dict[str, str] = {
     "editor_state_modified": "Modified, not saved",
     "editor_image": "Image {w}×{h}",
     "editor_unsaved_title": "Unsaved changes",
-    "editor_unsaved": "Save the position before closing?",
+    "editor_unsaved": "The position has unsaved changes.\n\nClose without saving them?",
     "editor_reset_confirm": "Forget the manual position of this table and use the automatic detection again?",
     "editor_no_detection": "Automatic detection found no DMD area: place the rectangle by hand.",
     "editor_mismatch": "The saved manual position was set on a {mw}×{mh} image, but the image is now {w}×{h}: "

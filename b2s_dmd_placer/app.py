@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import concurrent.futures
+import datetime
 import os
 import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -18,6 +20,7 @@ from .config import Settings
 from .editor import PositionEditor
 from .scanner import DmdDeviceIni, Kind, TableEntry, find_tables, scan_tables
 from . import theme
+from .session import Session
 from .strings import error_text, t
 
 CHECKED_MARK = "☑"
@@ -27,6 +30,11 @@ DISABLED_MARK = "—"
 ASPECTS = [(4.0, "aspect_4"), (3.0, "aspect_3"), (8.0, "aspect_8")]
 
 COLUMNS = ("check", "table", "path", "rom", "status")
+
+
+# Modifier bits of a key event that are not plain typing (Control, and Alt: 0x20000 on Windows,
+# Mod1 elsewhere; on Windows Mod1 is Num Lock)
+_CTRL_ALT = 0x0004 | (0x20000 if sys.platform == "win32" else 0x0008)
 
 
 def _short(text: str, limit: int = 42) -> str:
@@ -78,10 +86,16 @@ class App:
         self._wheel_rest = 0.0     # fraction of a row left from the last wheel events
         self._scroll_pending = 0   # rows still to scroll (animated)
         self._scroll_job = None
+        self._typeahead = ""       # letters typed on the list (jump to a table by its name)
+        self._typeahead_time = 0.0
+        self.scanned_at = ""
+        self._session_ready = False  # no session written before the last one is loaded
+        self._session_job = None
 
         self._build()
         self._refresh_summary()
         self._update_view_button()
+        self._load_session()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self._poll_events)
         # The title bar color only takes once the window is on screen
@@ -102,7 +116,7 @@ class App:
         body = ttk.Frame(root, padding=(20, 14, 20, 12))
         body.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(3, weight=1)
+        body.rowconfigure(4, weight=1)
 
         # Header ----------------------------------------------------------------
         header = ttk.Frame(body)
@@ -187,9 +201,27 @@ class App:
             ttk.Label(cell, text=t(f"stat_{key}"), style="StatCaption.TLabel").pack(anchor="e")
             self.stat_labels[key] = value
 
+        # Filter -------------------------------------------------------------------
+        filt = ttk.Frame(body)
+        filt.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(filt, text=t("filter"), style="Body.TLabel").pack(side="left", padx=(0, 8))
+        self.filter_var = tk.StringVar()
+        self.filter_entry = ttk.Entry(filt, textvariable=self.filter_var, width=40)
+        self.filter_entry.pack(side="left")
+        self.filter_clear_btn = ttk.Button(filt, text=t("clear"), command=self._clear_filter)
+        self.filter_clear_btn.pack(side="left", padx=(8, 0))
+        self.filter_info = ttk.Label(filt, text="", style="Muted.TLabel")
+        self.filter_info.pack(side="left", padx=(14, 0))
+        self.filter_var.trace_add("write", lambda *_a: self._apply_filter())
+        self.filter_entry.bind("<Escape>", lambda _e: self._clear_filter())
+        self.filter_entry.bind("<Return>", lambda _e: self._focus_list())
+        self.filter_entry.bind("<Down>", lambda _e: self._focus_list())
+        root.bind("<Control-f>", lambda _e: self._focus_filter())
+        root.bind("<Control-F>", lambda _e: self._focus_filter())
+
         # Table list ---------------------------------------------------------------
         frame = ttk.Frame(body)
-        frame.grid(row=3, column=0, sticky="nsew")
+        frame.grid(row=4, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(frame, columns=COLUMNS, show="headings", selectmode="extended")
@@ -212,6 +244,7 @@ class App:
         self.tree.bind("<Button-1>", self._on_click)
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<space>", self._on_space)
+        self.tree.bind("<KeyPress>", self._on_key)
         self.tree.bind("<Button-3>", self._on_right_click)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_view_button())
         if sys.platform == "darwin":
@@ -223,7 +256,7 @@ class App:
 
         # Footer: legend; hint and progress --------------------------------------------
         footer = ttk.Frame(body)
-        footer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        footer.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         footer.columnconfigure(0, weight=1)
         legend = ttk.Frame(footer)
         legend.grid(row=0, column=0, columnspan=2, sticky="w")
@@ -364,7 +397,9 @@ class App:
             mark, tag = UNCHECKED_MARK, "normal"
         self.tree.item(iid, values=(mark, e.name, self._rel_path(e), e.rom or "—", self._status_text(iid)), tags=(tag,))
 
-    def _populate(self, entries: list[TableEntry]) -> None:
+    def _populate(self, entries: list[TableEntry], checked: list[bool] | None = None,
+                  statuses: list[str | None] | None = None) -> None:
+        """Fills the list: after a scan (default check marks), or from the saved session."""
         self.tree.delete(*self.tree.get_children())
         self.entries.clear()
         self.checked.clear()
@@ -372,8 +407,13 @@ class App:
         for i, e in enumerate(entries):
             iid = f"t{i}"
             self.entries[iid] = e
-            # A table with a manual position is meant to be modified
-            self.checked[iid] = e.selected_by_default or (e.selectable and self._manual(e) is not None)
+            if checked is not None:
+                self.checked[iid] = checked[i] and e.selectable
+            else:
+                # A table with a manual position is meant to be modified
+                self.checked[iid] = e.selected_by_default or (e.selectable and self._manual(e) is not None)
+            if statuses is not None and statuses[i]:
+                self.status_override[iid] = statuses[i]
             self.tree.insert("", "end", iid=iid)
             self._render_row(iid)
         self._sort(self.sort_state[0], keep=True)
@@ -393,7 +433,7 @@ class App:
         if self._busy():
             return
         for iid, e in self.entries.items():
-            if not e.selectable:
+            if not e.selectable or not self._matches(e):  # only the tables shown
                 continue
             if which == "all":
                 self.checked[iid] = True
@@ -409,9 +449,16 @@ class App:
         manual = sum(1 for e in self.entries.values() if self._manual(e) is not None)
         for key, value in (("total", len(self.entries)), ("checked", checked), ("manual", manual)):
             self.stat_labels[key].configure(text=str(value))
-        if self.entries:
+        shown = sum(1 for e in self.entries.values() if self._matches(e))
+        if self._filter_text() and self.entries:
+            self.filter_info.configure(text=t("filter_count", shown=shown, total=len(self.entries)))
+        else:
+            self.filter_info.configure(text=t("filter_hint"))
+        self._session_changed()
+        if shown:
             self.empty_label.place_forget()
         else:
+            self.empty_label.configure(text=t("empty_filter") if self.entries else t("empty_list"))
             self.empty_label.place(relx=0.5, rely=0.45, anchor="center")
 
     def _sort(self, col: str, keep: bool = False) -> None:
@@ -431,8 +478,104 @@ class App:
                 return (self._status_text(iid).lower(), e.name.lower())
             return (e.name.lower(),)
 
-        for index, iid in enumerate(sorted(self.entries, key=key, reverse=desc)):
-            self.tree.move(iid, "", index)
+        self._layout_rows(sorted(self.entries, key=key, reverse=desc))
+        self._session_changed()
+
+    ###########################################################################
+    # Session: the list as it is, saved on every change, loaded at start
+
+    def _load_session(self) -> None:
+        session = Session.load()
+        if session is not None and session.entries:
+            self.scanned_dir = session.tables_dir
+            self.scanned_with_ini = session.with_ini
+            self.scanned_at = session.scanned_at
+            if session.sort_col in COLUMNS:
+                self.sort_state = (session.sort_col, session.sort_desc)
+            self.filter_var.set(session.filter)
+            self._populate(session.entries, session.checked, session.statuses)
+            self.progress.configure(maximum=1, value=0)
+            self.progress_label.configure(text=t("session_loaded", n=len(session.entries),
+                                                 date=session.scanned_at or "?"))
+        self._session_ready = True
+
+    def _session_changed(self) -> None:
+        """Saves the session shortly after a change (several changes in a row: one write)."""
+        if not self._session_ready:
+            return
+        if self._session_job is not None:
+            self.root.after_cancel(self._session_job)
+        self._session_job = self.root.after(400, self._write_session)
+
+    def _write_session(self) -> None:
+        self._session_job = None
+        order = list(self.entries)
+        queued = t("status_queued")
+        session = Session(
+            tables_dir=self.scanned_dir, with_ini=self.scanned_with_ini, scanned_at=self.scanned_at,
+            entries=[self.entries[i] for i in order],
+            checked=[bool(self.checked.get(i)) for i in order],
+            # Not applied yet ("queued") is not a state to keep
+            statuses=[None if self.status_override.get(i) == queued else self.status_override.get(i) for i in order],
+            sort_col=self.sort_state[0], sort_desc=self.sort_state[1], filter=self.filter_var.get())
+        try:
+            session.save()
+        except OSError:
+            pass  # the session is a convenience: never block the work
+
+    ###########################################################################
+    # Filter
+
+    def _filter_text(self) -> str:
+        return self.filter_var.get().strip().casefold()
+
+    def _matches(self, e: TableEntry) -> bool:
+        text = self._filter_text()
+        return not text or text in e.name.casefold() or text in (e.rom or "").casefold()
+
+    def _layout_rows(self, order: list[str]) -> None:
+        """Show the rows matching the filter in the given order; hide (detach) the others."""
+        index = 0
+        hidden = []
+        for iid in order:
+            if self._matches(self.entries[iid]):
+                self.tree.move(iid, "", index)
+                index += 1
+            else:
+                hidden.append(iid)
+        if hidden:
+            self.tree.selection_remove(*[i for i in hidden if i in self.tree.selection()])
+            self.tree.detach(*hidden)
+
+    def _apply_filter(self) -> None:
+        self._sort(self.sort_state[0], keep=True)
+        self._refresh_summary()
+        self._update_view_button()
+        rows = self.tree.get_children()
+        if rows:
+            self.tree.see(self.tree.selection()[0] if self.tree.selection() else rows[0])
+
+    def _clear_filter(self) -> str:
+        self.filter_var.set("")
+        return "break"
+
+    def _focus_filter(self) -> str:
+        self.filter_entry.focus_set()
+        self.filter_entry.select_range(0, "end")
+        return "break"
+
+    def _focus_list(self) -> str:
+        rows = self.tree.get_children()
+        if rows:
+            target = self.tree.focus() if self.tree.focus() in rows else rows[0]
+            self._select_row(target)
+        self.tree.focus_set()
+        return "break"
+
+    def _select_row(self, iid: str) -> None:
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
 
     ###########################################################################
     # Mouse / keyboard
@@ -452,6 +595,37 @@ class App:
                 self._toggle([iid])
                 return "break"
         return None
+
+    def _on_key(self, event) -> str | None:
+        """Jump to the table whose name starts with the letters typed (as in Windows lists):
+        a letter goes to the first table starting with it, the same letter again to the next one."""
+        char = event.char
+        if not char or not char.isprintable() or char == " " or event.state & _CTRL_ALT:
+            return None
+        rows = self.tree.get_children()
+        if not rows:
+            return "break"
+        now = time.monotonic()
+        prefix = (self._typeahead if now - self._typeahead_time < 1.0 else "") + char.casefold()
+        self._typeahead_time = now
+        names = {iid: self.entries[iid].name.casefold() for iid in rows}
+        current = self.tree.focus()
+        start = rows.index(current) if current in rows else -1
+        self._typeahead = prefix
+        if len(set(prefix)) == 1:
+            # One letter, or the same one again: the next table starting with it after the
+            # current one (cycling), or the first one if the current one does not start with it
+            letter = prefix[0]
+            if not names.get(current, "").startswith(letter):
+                start = -1
+            order = rows[start + 1:] + rows[:start + 1]
+            match = next((iid for iid in order if names[iid].startswith(letter)), None)
+        else:
+            # Several letters typed quickly: the first table starting with them
+            match = next((iid for iid in rows if names[iid].startswith(prefix)), None)
+        if match:
+            self._select_row(match)
+        return "break"
 
     def _on_wheel(self, event) -> str:
         """Scrolls as many rows as Windows asks per wheel notch (3 by
@@ -598,6 +772,9 @@ class App:
                 return
             self.stop_event.set()
         self._save_settings()
+        if self._session_job is not None:
+            self.root.after_cancel(self._session_job)
+            self._write_session()
         self.root.destroy()
 
     # Scan ---------------------------------------------------------------------
@@ -609,6 +786,9 @@ class App:
         tables_dir = self.dir_var.get().strip()
         if not tables_dir or not os.path.isdir(tables_dir):
             messagebox.showerror(t("err_title"), t("err_no_tables_dir"), parent=self.root)
+            return
+        if self.entries and not messagebox.askyesno(t("rescan_title"), t("rescan_confirm"), parent=self.root,
+                                                    icon="warning", default="no"):
             return
         ini = None
         ini_path = self.ini_var.get().strip()
@@ -646,6 +826,7 @@ class App:
     def _ev_scan_done(self, tables_dir: str, with_ini: bool, entries: list[TableEntry], cancelled: bool) -> None:
         self.scanned_dir = tables_dir
         self.scanned_with_ini = with_ini
+        self.scanned_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         self._set_busy(False)
         self._populate(entries)
         self.progress.configure(maximum=max(len(entries), 1), value=len(entries))
@@ -677,10 +858,12 @@ class App:
         replacing = sum(1 for iid in items if self.entries[iid].b2s.has_displays)
         manuals = {iid: self._manual(self.entries[iid]) for iid in items}
         n_manual = sum(1 for m in manuals.values() if m is not None)
+        n_hidden = sum(1 for iid in items if not self._matches(self.entries[iid]))
         backup = bool(self.backup_var.get())
         text = t("confirm_apply", n=len(items),
                  replace=t("confirm_replace", n=replacing) if replacing else "",
-                 manual=t("confirm_manual", n=n_manual) if n_manual else "",
+                 manual=(t("confirm_manual", n=n_manual) if n_manual else "")
+                 + (t("confirm_hidden", n=n_hidden) if n_hidden else ""),
                  backup=t("confirm_backup_on") if backup else t("confirm_backup_off"))
         if not messagebox.askyesno(t("confirm_title"), text, parent=self.root,
                                    icon="warning" if not backup else "question"):

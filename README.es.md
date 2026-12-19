@@ -5,13 +5,52 @@
 Añade la **ventana DMD de la 3ª pantalla** del plugin B2S de Visual Pinball
 10.9 a tus ficheros `.directb2s`, para todas las mesas de una vez.
 
-En VPX 10.9 el DMD de la tercera pantalla (full DMD / "score view") lo dibuja
-el plugin B2S, y su posición se guarda **dentro del `.directb2s`**, no en un
-`.ini`. A mano hay que hacer esto en cada mesa: abrir el editor del plugin,
-añadir una ventana DMD a la score view, pulsar *Detect position* y guardar.
-Esta aplicación hace lo mismo en todas las mesas seleccionadas a la vez.
-
 ![Captura](docs/screenshot.png)
+
+## El problema
+
+Hasta VPX 10.8, el DMD de la tercera pantalla (full DMD / "score view") era
+una ventana aparte (dmdext, `DmdDevice.ini`) colocada encima de la imagen de
+la 3ª pantalla que mostraba el programa del backglass.
+
+En VPX 10.9 el backglass lo dibuja el **plugin B2S**, dentro de VPX, y el DMD
+hay que añadirlo a la imagen de la 3ª pantalla del `.directb2s` como un *DMD
+display*. Su posición se guarda **dentro del `.directb2s`**, no en un `.ini`.
+Si no se hace, la 3ª pantalla muestra la imagen con el hueco del DMD vacío,
+en negro.
+
+Hacerlo a mano supone, **tabla por tabla**:
+
+1. lanzar la mesa y abrir el editor del plugin B2S;
+2. añadir un *DMD Display*;
+3. ponerlo en la ventana *ScoreView*;
+4. ajustar su posición sobre el hueco del DMD de la imagen (o pulsar *Detect
+   position*);
+5. guardar, lo que lo escribe en el `.directb2s`.
+
+…y repetirlo en la siguiente mesa, y en la siguiente. **Esta aplicación lo
+hace en todas las mesas seleccionadas a la vez**, con la misma detección que
+el botón del plugin, y permite ajustar a mano las mesas en las que no acierta.
+
+## Ajuste de VPX 10.9: dar prioridad al plugin B2S en la 3ª pantalla
+
+Varios plugins pueden dibujar en la ventana de la 3ª pantalla (por ejemplo B2S
+y Nixie, que pinta un DMD sobre fondo negro). VPX usa, de entre los que tienen
+algo que dibujar, el de **mayor prioridad**; todos empiezan en 0, así que no
+está garantizado que se use el plugin B2S.
+
+Sube la prioridad del renderizador B2S para la 3ª pantalla en la
+configuración de VPX 10.9: en los ajustes dentro del juego de la pantalla
+*Score View*, el renderizador *B2S Backglass & FullDMD*, o directamente en
+`VPinballX.ini`:
+
+```ini
+[ScoreView]
+Priority.B2S = 100
+```
+
+(de 0 a 100, gana el mayor). La misma línea en el `.ini` propio de una mesa
+(junto al `.vpx`) lo cambia solo para esa mesa.
 
 ## Qué escribe
 
@@ -70,6 +109,16 @@ La aplicación está en inglés.
 Haz clic en la columna ✓ (o pulsa espacio, o doble clic) para marcar o
 desmarcar una mesa.
 
+* **Filtro** (encima de la lista, `Ctrl+F`): muestra solo las mesas cuyo
+  nombre o ROM contiene el texto escrito. *Check all*, *Uncheck all* y *Check
+  DmdDevice.ini ones* solo cambian las mesas visibles; *Apply changes* aplica
+  todas las mesas marcadas, se vean o no (la confirmación indica cuántas están
+  ocultas).
+* **Saltar a una mesa**: con la lista seleccionada, escribe una letra para ir
+  a la primera mesa que empieza por ella; la misma letra otra vez va a la
+  siguiente. Varias letras seguidas y rápidas buscan una mesa que empiece por
+  ellas.
+
 ## Ver y ajustar la posición
 
 Selecciona una mesa y pulsa **View / edit position…** (o clic derecho sobre
@@ -87,10 +136,12 @@ rectángulo rojo:
 * el rectángulo azul discontinuo es la detección automática, como referencia;
 * **Save** lo guarda como **posición manual** de la mesa: al aplicar los
   cambios, esa mesa la usa en lugar de la detección automática (y sale
-  marcada). Las posiciones manuales se guardan en la configuración hasta que
-  se restablecen;
+  marcada), y cierra la ventana. Las posiciones manuales se guardan en la
+  configuración hasta que se restablecen;
 * **Reset to automatic** olvida la posición manual y vuelve a la detección
-  automática.
+  automática;
+* **Esc** (o *Close*) cierra la ventana; si hay cambios sin guardar, pregunta
+  antes.
 
 La posición manual se fija sobre la imagen de la 3ª pantalla del backglass: si
 esa imagen cambia de tamaño (una nueva versión del backglass), no se aplica y
@@ -134,6 +185,14 @@ En Windows, `run.bat` hace las dos cosas (la primera vez crea un `.venv`).
 La configuración (incluidas las posiciones manuales) se guarda en `%APPDATA%\B2S-DMD-Placer\config.json`
 (Windows), `~/.config/B2S-DMD-Placer` (Linux) o
 `~/Library/Application Support` (macOS).
+
+**También se guarda la lista** (`session.json`, en la misma carpeta): las
+mesas encontradas, sus marcas y estados, el filtro y el orden se guardan con
+cada cambio, así que la aplicación se abre tal como se dejó, incluso tras un
+fallo, sin volver a escanear. *Scan tables* recarga la lista desde los
+ficheros (antes pregunta: se pierden las marcas y estados aún no aplicados; las
+posiciones manuales se conservan). Vuelve a escanear después de añadir,
+quitar o sustituir mesas o backglasses.
 
 ## Limitaciones
 

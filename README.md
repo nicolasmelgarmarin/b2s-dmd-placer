@@ -5,14 +5,51 @@
 Adds the **score view DMD window** of the Visual Pinball 10.9 B2S plugin to
 your `.directb2s` backglass files, for all your tables at once.
 
-In VPX 10.9 the DMD shown on the third screen (full DMD / "score view") is
-drawn by the B2S plugin, and its position is stored **inside the
-`.directb2s`**, not in an `.ini`. Doing it by hand means, for every table:
-open the plugin editor, add a DMD display to the score view, press *Detect
-position* and save. This application does the same for every selected table
-in one go.
-
 ![Screenshot](docs/screenshot.png)
+
+## The problem
+
+Up to VPX 10.8 the DMD of the third screen (full DMD / "score view") was a
+separate window (dmdext, `DmdDevice.ini`) placed over the backglass software's
+score view image.
+
+In VPX 10.9 the backglass is drawn by the **B2S plugin**, inside VPX, and the
+DMD has to be added to the score view image of the `.directb2s` as a *DMD
+display*. Its position is stored **inside the `.directb2s`**, not in an
+`.ini`. Out of the box, the third screen shows the score view image with an
+empty, black DMD window.
+
+Doing it by hand means, **table by table**:
+
+1. launch the table and open the B2S plugin editor;
+2. add a *DMD Display*;
+3. put it on the *ScoreView* window;
+4. adjust its position over the DMD window of the image (or press *Detect
+   position*);
+5. save, which writes it to the `.directb2s`.
+
+…and again for the next table, and the next one. **This application does it
+for all the selected tables at once**, with the same detection as the
+plugin's button, and lets you adjust by hand the tables where it is not right.
+
+## VPX 10.9 setting: give the B2S plugin priority on the score view
+
+Several plugins can draw on the score view window (for instance B2S and
+Nixie, which draws a plain DMD on black). VPX uses, among the ones with
+something to draw, the one with the **highest priority**; all of them start
+at 0, so it is not guaranteed that the B2S plugin is the one used.
+
+Raise the priority of the B2S renderer for the score view, in the VPX 10.9
+settings: in the in-game settings of the *Score View* display, the
+*B2S Backglass & FullDMD* renderer, or directly in `VPinballX.ini`:
+
+```ini
+[ScoreView]
+Priority.B2S = 100
+```
+
+(0 to 100, higher wins). The same line in a table's own `.ini` (next to the
+`.vpx`) changes it for that table only.
 
 ## What it writes
 
@@ -65,6 +102,15 @@ table's folder, relative to the chosen one.
 Click the ✓ column (or press space, or double click) to check or uncheck a
 table.
 
+* **Filter** (above the list, `Ctrl+F`): shows only the tables whose name or
+  ROM contains the text typed. *Check all*, *Uncheck all* and *Check
+  DmdDevice.ini ones* only change the tables shown; *Apply changes* applies
+  every checked table, shown or not (the confirmation says how many are
+  hidden).
+* **Jump to a table**: with the list focused, type a letter to go to the first
+  table starting with it; the same letter again goes to the next one. Several
+  letters typed quickly look for a table starting with them.
+
 ## Viewing and adjusting the position
 
 Select a table and press **View / edit position…** (or right click it). The
@@ -79,9 +125,11 @@ score view image opens with the DMD area as a red rectangle:
 * the blue dashed rectangle is the automatic detection, for reference;
 * **Save** keeps it as the table's **manual position**: when applying
   changes, that table uses it instead of the automatic detection (and it is
-  checked). Manual positions are kept in the settings until reset;
+  checked), and closes the window. Manual positions are kept in the settings
+  until reset;
 * **Reset to automatic** forgets the manual position and goes back to the
-  automatic detection.
+  automatic detection;
+* **Esc** (or *Close*) closes the window; with unsaved changes it asks first.
 
 A manual position is set on the score view image of the backglass: if that
 image changes size later (a new version of the backglass), it is not applied
@@ -123,6 +171,14 @@ On Windows, `run.bat` does both (it creates a `.venv` the first time).
 Settings (including the manual positions) are saved in `%APPDATA%\B2S-DMD-Placer\config.json` (Windows),
 `~/.config/B2S-DMD-Placer` (Linux) or `~/Library/Application Support`
 (macOS).
+
+**The list is kept too** (`session.json`, same folder): the tables found,
+their check marks and statuses, the filter and the sort order are saved on
+every change, so the application opens as it was left, even after a crash,
+without scanning again. *Scan tables* reloads the list from the files (it
+asks first: check marks and statuses not applied yet are lost; manual
+positions are kept). Scan again after adding, removing or replacing tables
+or backglasses.
 
 ## Limitations
 
