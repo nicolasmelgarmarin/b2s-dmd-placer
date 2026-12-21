@@ -17,7 +17,7 @@ try:
 except ImportError:  # still usable with the default ttk theme
     sv_ttk = None
 
-THEMES = ("system", "light", "dark")
+THEMES = ("system", "light", "dark", "blue")
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,14 @@ class Palette:
     ok: str               # "manual position" state
     warn: str             # "modified, not saved" state
     error: str
+    # Optional extras (empty: the plain fg color)
+    name: str = ""
+    title: str = ""            # application title
+    section: str = ""          # section headings
+    button_fg: str = ""        # text of the buttons
+    row_fg_checked: str = ""   # text of the rows, when the state is shown by the text color
+    row_fg_displays: str = ""
+    rainbow: bool = False      # gradient line under the header
 
 
 # Grey window, white table (light) / dark grey window, lighter table (dark):
@@ -66,6 +74,18 @@ DARK = Palette(
     fg_disabled="#737373",
     mark_checked="#3fb950", mark_displays="#f85149", mark_normal="#9a9a9a", mark_disabled="#555555",
     canvas_bg="#151515", ok="#3fb950", warn="#e3a23b", error="#ff6b5e",
+)
+
+# Navy blue, light blue buttons, cyan title, orange headings; rows colored by their text
+BLUE = Palette(
+    mode="dark", name="blue", bg="#0c1a2e", fg="#e8f1ff", muted="#8fa6c4", accent="#6cc4ff",
+    table="#0f2038", border="#3f82d4",
+    row_normal="#0f2038", row_checked="#0f2038", row_displays="#0f2038", row_disabled="#0f2038", row_selected="#245692",
+    fg_disabled="#62789a",
+    mark_checked="#5ee08f", mark_displays="#ff74a3", mark_normal="#a9bddb", mark_disabled="#4a5f80",
+    canvas_bg="#07111f", ok="#5ee08f", warn="#ffb347", error="#ff6b6b",
+    title="#4cc2ff", section="#ff9b4f", button_fg="#071528",
+    row_fg_checked="#6ff0a0", row_fg_displays="#ff8fb3", rainbow=True,
 )
 
 _current = LIGHT
@@ -90,7 +110,7 @@ def system_mode() -> str:
 
 
 def resolve(preference: str) -> str:
-    return preference if preference in ("light", "dark") else system_mode()
+    return preference if preference in ("light", "dark", "blue") else system_mode()
 
 
 # Fonts ------------------------------------------------------------------------
@@ -181,7 +201,7 @@ def _recolor_theme(root: tk.Tk, mode: str, p: Palette) -> None:
 
     ns = f"ttk::theme::sv_{mode}"
     done = getattr(root, "_b2s_recolored", {})
-    if done.get(mode) == p.bg:
+    if done.get(mode) == (p.bg, p.name):
         return
     # The images are always repainted from the original sprite sheet, whose
     # background is the theme's original one
@@ -193,6 +213,9 @@ def _recolor_theme(root: tk.Tk, mode: str, p: Palette) -> None:
         sprites = re.findall(r"^\s*([\w-]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", f.read(), re.M)
     sheet = np.array(Image.open(os.path.join(folder, f"spritesheet_{mode}.png")).convert("RGBA"))
     mask = np.all(sheet[:, :, :3] == np.array(_hex(original), dtype=sheet.dtype), axis=2) & (sheet[:, :, 3] == 255)
+    sprite_rects = {name: tuple(map(int, rest)) for name, *rest in sprites}
+    if p.name == "blue":
+        _tint_blue(sheet, mask, sprite_rects)
     sheet[mask, :3] = _hex(p.bg)
     sheets = getattr(root, "_b2s_sheets", {})
     sheets[mode] = (Image.fromarray(sheet), {name: tuple(map(int, rest)) for name, *rest in sprites})
@@ -204,8 +227,25 @@ def _recolor_theme(root: tk.Tk, mode: str, p: Palette) -> None:
         root.tk.call(image, "copy", str(photo), "-from", x, y, x + w, y + h, "-to", 0, 0)
     root.tk.eval(f"set {ns}::colors(-bg) {p.bg}")
     root.tk.call("configure_colors")  # "." styles and tk palette with the new background
-    done[mode] = p.bg
+    done[mode] = (p.bg, p.name)
     root._b2s_recolored = done
+
+
+def _tint_blue(sheet, bg_mask, sprites: dict) -> None:
+    """Greys of the dark theme to navy blue; the buttons to light blue."""
+    import numpy as np
+    rgb = sheet[:, :, :3].astype(np.float32)
+    grey = (rgb.max(axis=2) - rgb.min(axis=2) < 14) & (sheet[:, :, 3] > 0) & ~bg_mask
+    lum = rgb.mean(axis=2)
+    out = rgb.copy()
+    out[..., 0], out[..., 1], out[..., 2] = lum * 0.62, lum * 0.86, np.minimum(255, lum * 1.4 + 8)
+    buttons = np.zeros(grey.shape, dtype=bool)
+    for name in ("button-rest", "button-hover", "button-pressed", "button-focus", "button-focus-hover"):
+        x, y, w, h = sprites[name]
+        buttons[y:y + h, x:x + w] = True
+    light = np.clip((lum / 42.0)[..., None] * np.array([92, 168, 246], dtype=np.float32), 0, 255)
+    out = np.where((buttons & grey)[..., None], light, out)
+    sheet[grey, :3] = out[grey].astype(np.uint8)
 
 
 def _panel_image(fill: str, border: str, outside: str, size: int = 256, radius: int = 6) -> Image.Image:
@@ -241,7 +281,13 @@ def _big_headings(root: tk.Tk, mode: str) -> None:
     hundreds of times on every redraw of the table, which makes scrolling
     slow. Same look, a few tiles."""
     sheet, sprites = getattr(root, "_b2s_sheets", {}).get(mode, (None, None))
-    if sheet is None or "BigHeading.cell" in root.tk.call("ttk::style", "element", "names"):
+    if sheet is None:
+        return
+    if "BigHeading.cell" in root.tk.call("ttk::style", "element", "names"):
+        for state in ("rest", "pressed", "hover"):  # repainted sheet: same images, new pixels
+            if (mode, f"heading-{state}") in _images:
+                x, y, w, h = sprites[f"heading-{state}"]
+                _images[(mode, f"heading-{state}")].paste(_nine_slice(sheet.crop((x, y, x + w, y + h)), 5, 1024, 96))
         return
     names = []
     for state in ("rest", "pressed", "hover"):
@@ -262,10 +308,13 @@ def _zones(root: tk.Tk, style: ttk.Style, p: Palette) -> None:
     """Bordered panel behind the table, stronger border around the settings card."""
     theme_name = style.theme_use()
     existing = root.tk.call("ttk::style", "element", "names")
+    radius = 10 if p.name == "blue" else 6
     for element, fill in (("Panel.field", p.table), ("Zone.field", p.bg)):
         if element in existing:
+            if (theme_name, element) in _images:  # same ttk theme, other palette: new colors
+                _images[(theme_name, element)].paste(_panel_image(fill, p.border, p.bg, radius=radius))
             continue
-        photo = ImageTk.PhotoImage(_panel_image(fill, p.border, p.bg), master=root)
+        photo = ImageTk.PhotoImage(_panel_image(fill, p.border, p.bg, radius=radius), master=root)
         _images[(theme_name, element)] = photo
         root.tk.call("ttk::style", "element", "create", element, "image", str(photo),
                      "-border", 6, "-padding", 4, "-sticky", "nsew", "-width", 0, "-height", 0)
@@ -282,8 +331,9 @@ def apply(root: tk.Tk, preference: str) -> Palette:
     """Sets the light or dark theme ('system' follows Windows) and the
     application's styles. Returns the palette in use."""
     global _current
-    mode = resolve(preference)
-    _current = DARK if mode == "dark" else LIGHT
+    resolved = resolve(preference)
+    _current = {"dark": DARK, "blue": BLUE}.get(resolved, LIGHT)
+    mode = _current.mode  # Sun Valley mode the palette is built on
     style = ttk.Style(root)
     if sv_ttk is not None:
         try:
@@ -303,9 +353,11 @@ def apply(root: tk.Tk, preference: str) -> Palette:
     title = font(root, "SunValleyTitleFont")
     subtitle = font(root, "SunValleySubtitleFont")
 
-    style.configure("Title.TLabel", font=title)
-    style.configure("Subtitle.TLabel", font=subtitle)
-    style.configure("Section.TLabel", font=strong)
+    style.configure("Title.TLabel", font=title, foreground=p.title or p.fg)
+    style.configure("Subtitle.TLabel", font=subtitle, foreground=p.title or p.fg)
+    style.configure("Section.TLabel", font=strong, foreground=p.section or p.fg)
+    style.configure("TButton", foreground=p.button_fg or p.fg)
+    style.map("TButton", foreground=[("disabled", p.fg_disabled)])
     style.configure("Muted.TLabel", foreground=p.muted, font=caption)
     style.configure("Body.TLabel", font=body)
     style.configure("StatValue.TLabel", font=subtitle)
@@ -324,3 +376,16 @@ def apply(root: tk.Tk, preference: str) -> Palette:
     style.configure("Legend.TLabel", font=body)
     style.configure("Empty.TLabel", font=body, foreground=p.muted, background=p.table)
     return p
+
+
+def gradient_line(width: int, height: int) -> ImageTk.PhotoImage:
+    """Horizontal cyan - violet - pink - orange gradient, faded at both ends."""
+    import numpy as np
+    stops = np.array([(76, 194, 255), (138, 125, 255), (255, 111, 181), (255, 179, 71)], dtype=np.float32)
+    t = np.linspace(0, len(stops) - 1, width)
+    i = np.minimum(t.astype(int), len(stops) - 2)
+    f = (t - i)[:, None]
+    row = stops[i] * (1 - f) + stops[i + 1] * f
+    alpha = np.clip(np.minimum(np.arange(width), np.arange(width)[::-1]) / max(width * 0.08, 1), 0, 1) * 255
+    rgba = np.dstack([np.repeat(row[None], height, axis=0), np.repeat(alpha[None, :, None], height, axis=0)])
+    return ImageTk.PhotoImage(Image.fromarray(rgba.astype(np.uint8), "RGBA"))

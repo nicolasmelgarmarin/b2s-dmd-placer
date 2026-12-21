@@ -4,6 +4,8 @@ import os
 import tempfile
 import unittest
 
+from b2s_dmd_placer.b2s_file import ManualPosition
+from b2s_dmd_placer.detect import Rect
 from b2s_dmd_placer.scanner import B2SInfo, TableEntry
 from b2s_dmd_placer.session import VERSION, Session
 
@@ -25,7 +27,9 @@ class TestSession(unittest.TestCase):
         ]
         s = Session(tables_dir="C:/t", with_ini=True, scanned_at="2026-12-19 10:00", entries=entries,
                     checked=[True, False, False], statuses=["Done", None, None], sort_col="rom",
-                    sort_desc=True, filter="mars")
+                    sort_desc=True, filter="mars",
+                    found=[(ManualPosition(Rect(10, 20, 300, 75), 960, 540), 4.0), None, None],
+                    narrow=[False, False, True])
         s.save(self.path)
         loaded = Session.load(self.path)
         self.assertEqual(loaded, s)
@@ -47,6 +51,16 @@ class TestSession(unittest.TestCase):
         self.assertEqual([e.name for e in s.entries], ["A"])
         self.assertIsNone(s.entries[0].rom)
         self.assertEqual(s.checked, [False])
+
+    def test_bad_found_dropped(self):
+        os.makedirs(os.path.dirname(self.path))
+        good = {"x": 1, "y": 2, "w": 300, "h": 75, "image_w": 960, "image_h": 540, "aspect": 4}
+        rows = [{"name": n, "vpx_path": n + ".vpx", "found": f} for n, f in (
+            ("A", good), ("B", {**good, "aspect": "4"}), ("C", {**good, "w": 0}), ("D", None), ("E", 5))]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": VERSION, "tables": rows}, f)
+        s = Session.load(self.path)
+        self.assertEqual(s.found, [(ManualPosition(Rect(1, 2, 300, 75), 960, 540), 4.0), None, None, None, None])
 
 
 if __name__ == "__main__":

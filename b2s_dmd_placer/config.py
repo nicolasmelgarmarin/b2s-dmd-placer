@@ -36,7 +36,7 @@ class Settings:
     tables_dir: str = ""
     aspect_ratio: float = 4.0
     backup: bool = True
-    theme: str = "system"  # system, light or dark
+    theme: str = "system"  # system, light, dark or blue
     # path_key(.directb2s) -> {"x", "y", "w", "h", "image_w", "image_h"}
     manual_positions: dict = field(default_factory=dict)
 
@@ -59,7 +59,7 @@ class Settings:
                 value = float(value)
             if type(value) is type(default):
                 setattr(settings, fld.name, value)
-        if settings.theme not in ("system", "light", "dark"):
+        if settings.theme not in ("system", "light", "dark", "blue"):
             settings.theme = "system"
         # Drop malformed manual positions
         settings.manual_positions = {k: v for k, v in settings.manual_positions.items()

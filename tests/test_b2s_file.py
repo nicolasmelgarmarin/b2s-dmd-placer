@@ -4,9 +4,10 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from b2s_dmd_placer.b2s_file import (B2SError, ManualPosition, apply_displays, backup_path, detect_dmd_rect,
-                                     detect_on_image, extract_dmd_image, is_score_view_dmd, load_dmd_image,
-                                     process_b2s, validate)
+from b2s_dmd_placer.b2s_file import (B2SError, ManualPosition, check_found_width, apply_displays, backup_path, detect_dmd_rect,
+                                     detect_on_image, existing_score_view_rect, extract_dmd_image, is_score_view_dmd,
+                                     load_dmd_image, load_score_view,
+                                     find_position, process_b2s, validate)
 from b2s_dmd_placer.detect import Rect
 
 from .helpers import directb2s, png_bytes
@@ -68,6 +69,20 @@ class TestApplyDisplays(unittest.TestCase):
         self.assertFalse(is_score_view_dmd(b'<DMD Target="Backglass"/>'))
         self.assertFalse(is_score_view_dmd(b'<DMD X="1"/>'))
         self.assertFalse(is_score_view_dmd(b'<DMD X="1"><Glass Target="ScoreView"/></DMD>'))
+
+    def test_existing_score_view_rect(self):
+        old = ('  <Displays>\r\n    <DMD X="1" Y="2" W="3" H="4"/>\r\n'
+               '    <DMD GlassRoughness="0.1" Target="scoreview" H="40" W = "160" Y=\'30\' X="20"/>\r\n'
+               '    <DMD Target="ScoreView" X="8" Y="8" W="8" H="8"/>\r\n  </Displays>')
+        self.assertEqual(existing_score_view_rect(directb2s(png_bytes(8, 8), displays=old)), Rect(20, 30, 160, 40))
+        for displays in (None, "  <Displays />", '  <Displays><DMD X="1" Y="2" W="3" H="4"/></Displays>',
+                         '  <Displays><DMD Target="ScoreView" X="1" Y="2" W="0" H="4"/></Displays>',
+                         '  <Displays><DMD Target="ScoreView" X="1" Y="2" W="3"/></Displays>'):
+            with self.subTest(displays=displays):
+                self.assertIsNone(existing_score_view_rect(directb2s(png_bytes(8, 8), displays=displays)))
+        # The position written by apply_displays is read back
+        out = apply_displays(directb2s(png_bytes(8, 8)), RECT)
+        self.assertEqual(existing_score_view_rect(out), RECT)
 
     def test_replace_keeps_other_children(self):
         old = '  <Displays>\r\n    <Other A="1"/>\r\n    <DMD Target="ScoreView" X="5" Y="6" W="7" H="8"/>\r\n  </Displays>'
@@ -222,6 +237,44 @@ class TestProcess(unittest.TestCase):
             with self.subTest(manual=manual):
                 self.assertEqual(process_b2s(path, manual=manual).error_code, "manual_mismatch")
                 self.assertEqual(self.read(path), original)
+
+    def test_load_score_view(self):
+        data = apply_displays(directb2s(png_bytes(960, 540)), Rect(10, 20, 300, 75))
+        path = self.write(data)
+        image, existing = load_score_view(path)
+        self.assertEqual((image.size, existing), ((960, 540), Rect(10, 20, 300, 75)))
+        # Outside the image: not used
+        self.write(apply_displays(directb2s(png_bytes(960, 540)), Rect(900, 20, 300, 75)))
+        self.assertIsNone(load_score_view(path)[1])
+
+    def test_find_position(self):
+        original = directb2s(png_bytes(960, 540, [(60, 200, 840, 220)]))
+        path = self.write(original)
+        result = find_position(path)
+        self.assertIsNone(result.error_code, result.error_detail)
+        self.assertEqual((result.position.image_w, result.position.image_h), (960, 540))
+        self.assertEqual(result.position.rect, detect_dmd_rect(original))
+        self.assertEqual(self.read(path), original)  # nothing written
+        # Writing the found position gives the same file as detecting while applying
+        self.assertEqual(process_b2s(path, backup=False, manual=result.position).rect, result.position.rect)
+
+    def test_find_position_too_narrow(self):
+        # A dark area narrower than half the image: a likely false positive, refused
+        from unittest import mock
+        path = self.write(directb2s(png_bytes(960, 540)))
+        with mock.patch("b2s_dmd_placer.b2s_file.detect_on_image", return_value=Rect(600, 20, 300, 75)):
+            result = find_position(path)
+        self.assertEqual(result.error_code, "too_narrow", result)
+        self.assertIsNone(result.position)
+        # Half the image or more: accepted
+        check_found_width(Rect(0, 0, 480, 120), 960)
+        with self.assertRaises(B2SError):
+            check_found_width(Rect(0, 0, 479, 120), 960)
+
+    def test_find_position_errors(self):
+        path = self.write(directb2s(png_bytes(300, 200, background=(255, 255, 255))))
+        self.assertEqual(find_position(path).error_code, "not_detected")
+        self.assertEqual(find_position(os.path.join(self.tmp.name, "nope.directb2s")).error_code, "io")
 
     def test_manual_position_pickles(self):
         # Sent to the worker processes

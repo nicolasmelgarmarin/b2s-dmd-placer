@@ -26,10 +26,13 @@ your `.directb2s` backglass files, for all your tables at once.
    score view DMD set up.
 4. Press **Scan tables**: every table is listed, and the ones found in
    `DmdDevice.ini` are already checked.
-5. **Review** which tables to modify (check or uncheck them), and adjust the
-   position and size of the DMD by hand where needed with
-   **View / edit position…**.
-6. Press **Apply changes** to modify the checked tables (a backup of each
+5. **Review** which tables to modify (check or uncheck them).
+6. Press **Find DMD positions**: the DMD area of each checked table is found
+   automatically from its score view image. Nothing is written yet.
+7. **Check** the positions where needed with **View / edit position…**, and
+   adjust them by hand (also where the position could not be found). The
+   window has **Previous / Next table** to review them one after another.
+8. Press **Apply changes** to modify the checked tables (a backup of each
    file is kept by default).
 
 Then, in VPX 10.9, make sure the B2S plugin has
@@ -95,7 +98,7 @@ The same section the plugin saves, appended to the `.directb2s`:
   (`Images/DMDImage` of the `.directb2s`), origin at the top left.
 * `GlassRoughness="0.1"`: the value the plugin gives a newly added display.
 
-The area is computed with a port of the plugin's own *Detect position*
+The area is found (with **Find DMD positions**) with a port of the plugin's own *Detect position*
 algorithm (`SearchDmdSubFrame` in `plugins/b2s/DMDOverlay/DMDOverlay.cpp` of
 [vpinball](https://github.com/vpinball/vpinball)), so the result is the one
 the button gives inside VPX. It looks for the largest dark rectangle of the
@@ -125,9 +128,9 @@ table's folder, relative to the chosen one.
 
 | Color | Meaning |
 |---|---|
-| Green | Checked: modified when applying changes |
+| Green | Checked: modified when applying changes (once its position is found) |
 | White | Not checked: ROM not found in `DmdDevice.ini` (can be checked by hand) |
-| Red | Already has a score view DMD, unchecked (checking it replaces it) |
+| Red | Unchecked: already has a score view DMD (checking it replaces it), or the DMD found is too small (set its position by hand) |
 | Grey | No `.directb2s`, or no score view image in it: can't be modified |
 
 Click the ✓ column (or press space, or double click) to check or uncheck a
@@ -142,10 +145,56 @@ table.
   table starting with it; the same letter again goes to the next one. Several
   letters typed quickly look for a table starting with them.
 
+## Finding the positions
+
+**Find DMD positions** finds the DMD area of every **checked** table, after
+asking for confirmation. It only reads the files: nothing is written until
+*Apply changes*.
+
+* A table whose `.directb2s` already has a score view DMD is searched like the
+  others: its position is found again from the image (the existing one is not
+  used).
+* A checked table that already has a position (found before, or set by hand)
+  is skipped. To search one again, right click it and choose **Forget found
+  position**.
+* An area **narrower than half the image** is not accepted: it is usually a
+  dark gap of the artwork, not the DMD window (a false positive). The table
+  reports it, is **unchecked and shown in red**, and its position has to be
+  set by hand.
+* The status of each table shows the position found, *Position not found yet*,
+  or why it could not be found (then set it by hand with *View / edit
+  position…*).
+* Found positions are kept in the list (`session.json`) until the tables are
+  scanned again.
+
+**Apply changes** only writes positions already known: if a checked table has
+no position yet, it lists them and stops without changing anything, until
+every checked table has one (found or manual) or is unchecked.
+
 ## Viewing and adjusting the position
 
 Select a table and press **View / edit position…** (or right click it). The
-score view image opens with the DMD area as a red rectangle:
+score view image opens, centered over the main window, with the DMD area as
+a red rectangle. It shows the position the table already has:
+
+1. its manual position;
+2. else the position found by *Find DMD positions*;
+3. else the score view DMD the `.directb2s` already has.
+
+**Nothing is calculated when a table is shown**: a table with none of them
+shows only its image ("No position yet"), and its position is only calculated
+when you press **Calculate automatic position**. The bottom right corner of
+the window says which position is shown.
+
+The window stays open to **review one table after another**: **◀ Previous
+table** / **Next table ▶** (or Page Up / Page Down) go through the tables of
+the list that have a score view image, in the list's order and with its
+filter (filter or sort the list first to review only some of them). The top
+right corner shows "Table 12 of 134" and whether the table is checked, and the
+main list follows the table shown. The next table is read in advance, so it
+usually appears at once. With unsaved changes, moving to another table asks
+first: *Yes* saves them and moves on, *No* drops them and moves on, *Cancel*
+stays.
 
 ![Position editor](docs/editor.png)
 
@@ -153,18 +202,30 @@ score view image opens with the DMD area as a red rectangle:
   values; arrow keys move it by 1 pixel (Shift: 10);
 * *Keep the DMD aspect ratio* fits the rectangle to the DMD proportion as soon
   as it is checked, and keeps it while resizing or typing a width or height;
-* the blue dashed rectangle is the automatic detection, for reference;
-* **Save** keeps it as the table's **manual position**: when applying
-  changes, that table uses it instead of the automatic detection (and it is
-  checked), and closes the window. Manual positions are kept in the settings
-  until reset;
-* **Reset to automatic** forgets the manual position and goes back to the
-  automatic detection;
+* the blue dashed rectangle is the automatic position, for reference;
+* **Save** (Ctrl+S) **checks the table** and keeps the window open:
+  * if you moved or resized the rectangle, it is kept as the table's **manual
+    position**, used instead of the automatic one when applying changes.
+    Manual positions are kept in the settings until a new automatic
+    position is calculated or the tables are scanned again;
+  * if you didn't touch it, the automatic position is accepted as it is and
+    stays **automatic** (kept as the table's found position), so the *Manual*
+    counter only counts the tables you corrected by hand;
+* **Calculate automatic position** runs the detection on the image (if the
+  table has a manual position, it asks first and forgets it). The result is
+  shown as "Calculated, not saved": **Save** accepts it as the table's
+  automatic position (or as manual if you adjust it first). If nothing
+  usable is found, a rectangle is placed in the middle for you to adjust;
+* **Remove DMD** is for backglasses that shouldn't have a DMD: the rectangle
+  disappears and, on **Save**, the table forgets its manual and found
+  positions and is unchecked, so *Apply changes* leaves it alone
+  (*Calculate automatic position* brings a rectangle back). It doesn't edit the
+  `.directb2s`: a score view DMD already in the file stays there;
 * **Esc** (or *Close*) closes the window; with unsaved changes it asks first.
 
 A manual position is set on the score view image of the backglass: if that
 image changes size later (a new version of the backglass), it is not applied
-and the table reports an error until it is adjusted again or reset.
+and the table reports an error until it is adjusted and saved again.
 
 ## Safety
 
@@ -193,23 +254,29 @@ On Windows, `run.bat` does both (it creates a `.venv` the first time).
 ## Options
 
 * **DMD aspect ratio**: 4:1 for 128×32 DMDs (most tables), 3:1 for 192×64,
-  8:1 for 128×16 (some Data East tables). It applies to all the tables of a
-  run: process tables with other DMD sizes separately. Inside VPX the plugin
+  8:1 for 128×16 (some Data East tables). It is used when finding the
+  positions: process tables with other DMD sizes separately (a position found
+  with another ratio counts as not found). Inside VPX the plugin
   uses the real size of the DMD of each table.
 * **Keep a backup**.
-* **Theme** (top right): light, dark, or the Windows setting (*system*).
+* **Theme** (top right): light, dark, blue (navy with light blue buttons), or the
+  Windows setting (*system*).
 
 Settings (including the manual positions) are saved in `%APPDATA%\B2S-DMD-Placer\config.json` (Windows),
 `~/.config/B2S-DMD-Placer` (Linux) or `~/Library/Application Support`
 (macOS).
 
 **The list is kept too** (`session.json`, same folder): the tables found,
-their check marks and statuses, the filter and the sort order are saved on
+their check marks, statuses and found positions, the filter and the sort order are saved on
 every change, so the application opens as it was left, even after a crash,
-without scanning again. *Scan tables* reloads the list from the files (it
-asks first: check marks and statuses not applied yet are lost; manual
-positions are kept). Scan again after adding, removing or replacing tables
-or backglasses.
+without scanning again.
+
+**Scan tables starts from scratch**, as on the first run: it asks first, then
+deletes everything saved so far (the list, check marks, statuses, found
+positions and manual positions) and reads the tables again. The folders and
+options are kept, and changes already applied to the `.directb2s` files are
+not undone. Scan again after adding, removing or replacing tables or
+backglasses, or to start over.
 
 ## Limitations
 
@@ -218,6 +285,9 @@ or backglasses.
   section may exist for a table that doesn't need the window (uncheck it).
 * The detection finds the dark area of the image. On artwork without a clear
   dark DMD window, check it with *View / edit position…* and adjust it.
+  The same goes for a DMD window drawn with a faint dot pattern inside (for
+  example *Fish Tales*): the detection, like the plugin's own, may pick only
+  a small clean part of it.
 * The `<Displays>` section is read by the B2S plugin of VPX 10.9 builds from
   December 2026 on; other B2S tools ignore it.
 * Scanning reads every `.directb2s` in full (they hold the images), so the

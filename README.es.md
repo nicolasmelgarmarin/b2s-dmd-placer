@@ -26,10 +26,15 @@ Añade la **ventana DMD de la 3ª pantalla** del plugin B2S de Visual Pinball
    la aplicación marca las mesas que ya tenían ajustada la score view.
 4. Pulsa **Scan tables**: se listan todas las mesas, y las que están en
    `DmdDevice.ini` aparecen ya marcadas.
-5. **Revisa** qué mesas quieres modificar (márcalas o desmárcalas) y, donde
-   haga falta, ajusta a mano la posición y el tamaño del DMD con
-   **View / edit position…**.
-6. Pulsa **Apply changes** para modificar las mesas marcadas (por defecto se
+5. **Revisa** qué mesas quieres modificar (márcalas o desmárcalas).
+6. Pulsa **Find DMD positions**: se busca automáticamente la zona del DMD de
+   cada mesa marcada en su imagen de la 3ª pantalla. Todavía no se escribe
+   nada.
+7. **Comprueba** las posiciones donde haga falta con **View / edit
+   position…**, y ajústalas a mano (también donde no se haya podido
+   encontrar la posición). La ventana tiene **Previous / Next table** para
+   revisarlas una tras otra.
+8. Pulsa **Apply changes** para modificar las mesas marcadas (por defecto se
    guarda una copia de seguridad de cada fichero).
 
 Después, en VPX 10.9, asegúrate de que el plugin B2S tiene
@@ -97,7 +102,7 @@ La misma sección que guarda el plugin, añadida al `.directb2s`:
   izquierda.
 * `GlassRoughness="0.1"`: el valor que el plugin pone a una ventana nueva.
 
-La zona se calcula con una adaptación del propio algoritmo *Detect position*
+La zona se busca (con **Find DMD positions**) con una adaptación del propio algoritmo *Detect position*
 del plugin (`SearchDmdSubFrame` en `plugins/b2s/DMDOverlay/DMDOverlay.cpp` de
 [vpinball](https://github.com/vpinball/vpinball)), así que el resultado es el
 mismo que da el botón dentro de VPX. Busca el rectángulo oscuro más grande de
@@ -132,9 +137,9 @@ La aplicación está en inglés.
 
 | Color | Significado |
 |---|---|
-| Verde | Marcada: se modificará al aplicar los cambios |
+| Verde | Marcada: se modificará al aplicar los cambios (una vez encontrada su posición) |
 | Blanco | Sin marcar: ROM no encontrada en `DmdDevice.ini` (se puede marcar a mano) |
-| Rojo | Ya tiene un DMD en la 3ª pantalla, sin marcar (si se marca, se sustituye) |
+| Rojo | Sin marcar: ya tiene un DMD en la 3ª pantalla (si se marca, se sustituye), o el DMD encontrado es demasiado pequeño (pon su posición a mano) |
 | Gris | Sin `.directb2s`, o sin imagen de 3ª pantalla: no se puede modificar |
 
 Haz clic en la columna ✓ (o pulsa espacio, o doble clic) para marcar o
@@ -150,11 +155,57 @@ desmarcar una mesa.
   siguiente. Varias letras seguidas y rápidas buscan una mesa que empiece por
   ellas.
 
+## Buscar las posiciones
+
+**Find DMD positions** busca la zona del DMD de todas las mesas **marcadas**,
+después de pedir confirmación. Solo lee los ficheros: no se escribe nada hasta
+*Apply changes*.
+
+* Una mesa cuyo `.directb2s` ya tiene un DMD en la 3ª pantalla se busca igual
+  que las demás: su posición se vuelve a calcular a partir de la imagen (no se
+  usa la que ya tiene).
+* Una mesa marcada que ya tiene posición (buscada antes, o puesta a mano) se
+  salta. Para volver a buscarla, haz clic derecho sobre ella y elige
+  **Forget found position**.
+* Una zona **más estrecha que la mitad de la imagen** no se acepta: suele ser
+  un hueco oscuro del dibujo y no la ventana del DMD (un falso positivo). La
+  mesa lo indica, **se desmarca y sale en rojo**, y su posición hay que
+  ponerla a mano.
+* El estado de cada mesa muestra la posición encontrada, *Position not found
+  yet* (aún sin posición), o por qué no se ha podido encontrar (en ese caso,
+  ajústala a mano con *View / edit position…*).
+* Las posiciones encontradas se guardan con la lista (`session.json`) hasta
+  que se vuelven a escanear las mesas.
+
+**Apply changes** solo escribe posiciones ya conocidas: si alguna mesa marcada
+no tiene posición, las enumera y se detiene sin cambiar nada, hasta que todas
+las mesas marcadas tengan una (encontrada o manual) o se desmarquen.
+
 ## Ver y ajustar la posición
 
 Selecciona una mesa y pulsa **View / edit position…** (o clic derecho sobre
-ella). Se abre la imagen de la 3ª pantalla con la zona del DMD en un
-rectángulo rojo:
+ella). Se abre la imagen de la 3ª pantalla, centrada sobre la ventana
+principal, con la zona del DMD en un rectángulo rojo. Muestra la posición que
+la mesa ya tiene:
+
+1. su posición manual;
+2. si no, la posición encontrada con *Find DMD positions*;
+3. si no, el DMD de la 3ª pantalla que ya tiene el `.directb2s`.
+
+**Al mostrar una mesa no se calcula nada**: si no tiene ninguna de ellas, se
+ve solo la imagen ("No position yet"), y su posición solo se calcula al pulsar
+**Calculate automatic position**. La esquina inferior derecha de la ventana
+indica qué posición se muestra.
+
+La ventana sigue abierta para **revisar una mesa tras otra**: **◀ Previous
+table** / **Next table ▶** (o Re Pág / Av Pág) recorren las mesas de la lista
+que tienen imagen de 3ª pantalla, en el orden de la lista y con su filtro
+(filtra u ordena la lista antes para revisar solo algunas). La esquina
+superior derecha muestra "Table 12 of 134" y si la mesa está marcada, y la
+lista principal sigue a la mesa mostrada. La siguiente mesa se lee por
+adelantado, así que normalmente aparece al momento. Si hay cambios sin
+guardar, al pasar a otra mesa pregunta antes: *Sí* los guarda y pasa, *No*
+los descarta y pasa, *Cancelar* se queda.
 
 ![Editor de posición](docs/editor.png)
 
@@ -164,19 +215,33 @@ rectángulo rojo:
 * *Keep the DMD aspect ratio* ajusta el rectángulo a la proporción del DMD en
   cuanto se marca, y la mantiene al redimensionar o al escribir el ancho o el
   alto;
-* el rectángulo azul discontinuo es la detección automática, como referencia;
-* **Save** lo guarda como **posición manual** de la mesa: al aplicar los
-  cambios, esa mesa la usa en lugar de la detección automática (y sale
-  marcada), y cierra la ventana. Las posiciones manuales se guardan en la
-  configuración hasta que se restablecen;
-* **Reset to automatic** olvida la posición manual y vuelve a la detección
-  automática;
+* el rectángulo azul discontinuo es la posición automática, como referencia;
+* **Save** (Ctrl+S) **marca la mesa** y deja la ventana abierta:
+  * si has movido o redimensionado el rectángulo, se guarda como **posición
+    manual** de la mesa, que se usa en lugar de la automática al aplicar los
+    cambios. Las posiciones manuales se guardan en la configuración hasta que
+    se calcula una nueva posición automática o se vuelven a escanear las
+    mesas;
+  * si no lo has tocado, la posición automática se acepta tal cual y sigue
+    siendo **automática** (se guarda como posición encontrada de la mesa), así
+    que el contador *Manual* solo cuenta las mesas que has corregido a mano;
+* **Calculate automatic position** ejecuta la detección sobre la imagen (si
+  la mesa tiene posición manual, antes pregunta y la olvida). El resultado
+  sale como "Calculated, not saved": **Save** lo acepta como posición
+  automática de la mesa (o como manual si antes lo ajustas). Si no se
+  encuentra nada válido, se pone un rectángulo en el centro para que lo
+  ajustes;
+* **Remove DMD** es para backglasses que no deben llevar DMD: el rectángulo
+  desaparece y, al pulsar **Save**, la mesa olvida sus posiciones manual y
+  encontrada y se desmarca, así que *Apply changes* no la toca (*Calculate
+  automatic position* recupera un rectángulo). No modifica el
+  `.directb2s`: si el fichero ya tiene un DMD en la ScoreView, se queda;
 * **Esc** (o *Close*) cierra la ventana; si hay cambios sin guardar, pregunta
   antes.
 
 La posición manual se fija sobre la imagen de la 3ª pantalla del backglass: si
 esa imagen cambia de tamaño (una nueva versión del backglass), no se aplica y
-la mesa da error hasta que se ajuste de nuevo o se restablezca.
+la mesa da error hasta que se ajuste y se guarde de nuevo.
 
 ## Seguridad
 
@@ -207,23 +272,29 @@ En Windows, `run.bat` hace las dos cosas (la primera vez crea un `.venv`).
 ## Opciones
 
 * **Proporción del DMD**: 4:1 para DMD de 128×32 (la mayoría), 3:1 para
-  192×64, 8:1 para 128×16 (algunas Data East). Se aplica a todas las mesas de
-  una pasada: procesa por separado las mesas con otro tamaño de DMD. Dentro de
+  192×64, 8:1 para 128×16 (algunas Data East). Se usa al buscar las
+  posiciones: procesa por separado las mesas con otro tamaño de DMD (una
+  posición buscada con otra proporción cuenta como no encontrada). Dentro de
   VPX el plugin usa el tamaño real del DMD de cada mesa.
 * **Copia de seguridad**.
-* **Tema** (arriba a la derecha): claro, oscuro o el de Windows (*system*).
+* **Tema** (arriba a la derecha): claro, oscuro, azul (azul marino con botones
+  azul claro) o el de Windows (*system*).
 
 La configuración (incluidas las posiciones manuales) se guarda en `%APPDATA%\B2S-DMD-Placer\config.json`
 (Windows), `~/.config/B2S-DMD-Placer` (Linux) o
 `~/Library/Application Support` (macOS).
 
 **También se guarda la lista** (`session.json`, en la misma carpeta): las
-mesas encontradas, sus marcas y estados, el filtro y el orden se guardan con
+mesas encontradas, sus marcas, estados y posiciones encontradas, el filtro y el orden se guardan con
 cada cambio, así que la aplicación se abre tal como se dejó, incluso tras un
-fallo, sin volver a escanear. *Scan tables* recarga la lista desde los
-ficheros (antes pregunta: se pierden las marcas y estados aún no aplicados; las
-posiciones manuales se conservan). Vuelve a escanear después de añadir,
-quitar o sustituir mesas o backglasses.
+fallo, sin volver a escanear.
+
+**Scan tables empieza desde cero**, como la primera vez: antes pregunta, y
+luego borra todo lo guardado hasta entonces (la lista, las marcas, los
+estados, las posiciones encontradas y las manuales) y vuelve a leer las
+mesas. Las carpetas y opciones se conservan, y los cambios ya aplicados a los
+`.directb2s` no se deshacen. Vuelve a escanear después de añadir, quitar o
+sustituir mesas o backglasses, o para empezar de nuevo.
 
 ## Limitaciones
 
@@ -232,7 +303,10 @@ quitar o sustituir mesas o backglasses.
   mano), y puede haber sección de una mesa que no necesita la ventana
   (desmárcala).
 * La detección busca la zona oscura de la imagen. En imágenes sin un hueco de
-  DMD oscuro claro, revísala con *View / edit position…* y ajústala.
+  DMD oscuro claro, revísala con *View / edit position…* y ajústala. Lo
+  mismo con un hueco de DMD dibujado con una trama de puntos tenue por dentro
+  (por ejemplo, *Fish Tales*): la detección, igual que la del plugin, puede
+  quedarse solo con una pequeña parte limpia del hueco.
 * La sección `<Displays>` la lee el plugin B2S de las versiones de VPX 10.9 a
   partir de diciembre de 2026; otras herramientas de B2S la ignoran.
 * El escaneo lee cada `.directb2s` entero (contienen las imágenes), así que el

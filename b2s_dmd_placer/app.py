@@ -15,12 +15,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
-from .b2s_file import ApplyResult, ManualPosition, process_b2s
+from .b2s_file import ApplyResult, FindResult, ManualPosition, find_position, process_b2s
 from .config import Settings
-from .editor import PositionEditor
+from .editor import EditorTable, PositionEditor
 from .scanner import DmdDeviceIni, Kind, TableEntry, find_tables, scan_tables
 from . import theme
-from .session import Session
+from .session import Found, Session
 from .strings import error_text, t
 
 CHECKED_MARK = "☑"
@@ -73,6 +73,11 @@ class App:
         self.entries: dict[str, TableEntry] = {}  # tree item id -> entry
         self.checked: dict[str, bool] = {}
         self.status_override: dict[str, str] = {}
+        self.found: dict[str, Found] = {}  # positions found by "Find DMD positions"
+        self.narrow: set[str] = set()      # tables whose found area was too small (unchecked, red)
+        self._find_narrow = 0              # of them, in the running search
+        self._job_manual: dict[str, bool] = {}
+        self._find_aspect = 4.0  # aspect ratio of the running search  # tables being applied: with a manual position?
         self.scanned_dir = ""
         self.scanned_with_ini = False
         self.events: queue.Queue = queue.Queue()
@@ -133,6 +138,9 @@ class App:
                                        command=self._change_theme)
         self.theme_btn.configure(menu=theme_menu)
         self.theme_btn.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.rainbow = tk.Canvas(header, height=3, highlightthickness=0, borderwidth=0)
+        self.rainbow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.rainbow.bind("<Configure>", self._draw_rainbow)
 
         # Settings card -----------------------------------------------------------
         cfg = ttk.Frame(body, style="Card.TFrame", padding=(16, 12, 16, 14))
@@ -165,6 +173,7 @@ class App:
         self.aspect_combo = ttk.Combobox(opts, state="readonly", width=28, values=[t(key) for _, key in ASPECTS])
         self.aspect_combo.current(current)
         self.aspect_combo.pack(side="left")
+        self.aspect_combo.bind("<<ComboboxSelected>>", lambda _e: self._aspect_changed())
         self.backup_var = tk.BooleanVar(value=self.settings.backup)
         self.backup_check = ttk.Checkbutton(opts, text=t("backup"), variable=self.backup_var)
         self.backup_check.pack(side="left", padx=(24, 0))
@@ -174,6 +183,8 @@ class App:
         actions.grid(row=2, column=0, sticky="ew", pady=(14, 10))
         self.scan_btn = ttk.Button(actions, text=t("scan"), command=self._scan, width=14)
         self.scan_btn.pack(side="left")
+        self.find_btn = ttk.Button(actions, text=t("find"), command=self._find, width=18)
+        self.find_btn.pack(side="left", padx=(8, 0))
         self.apply_btn = ttk.Button(actions, text=t("apply"), command=self._apply, width=16)
         self.apply_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(actions, text=t("cancel"), command=self._cancel, state="disabled")
@@ -189,18 +200,6 @@ class App:
         self.cand_btn = ttk.Button(actions, text=t("select_candidates"), command=lambda: self._check_many("candidates"))
         self.cand_btn.pack(side="left", padx=(8, 0))
 
-        stats = ttk.Frame(actions)
-        stats.pack(side="right")
-        self.stat_labels = {}
-        for key, style in (("manual", "StatValue.TLabel"), ("checked", "StatValueAccent.TLabel"),
-                           ("total", "StatValue.TLabel")):
-            cell = ttk.Frame(stats)
-            cell.pack(side="right", padx=(22, 0))
-            value = ttk.Label(cell, text="0", style=style, anchor="e")
-            value.pack(anchor="e")
-            ttk.Label(cell, text=t(f"stat_{key}"), style="StatCaption.TLabel").pack(anchor="e")
-            self.stat_labels[key] = value
-
         # Filter -------------------------------------------------------------------
         filt = ttk.Frame(body)
         filt.grid(row=3, column=0, sticky="ew", pady=(0, 8))
@@ -212,6 +211,18 @@ class App:
         self.filter_clear_btn.pack(side="left", padx=(8, 0))
         self.filter_info = ttk.Label(filt, text="", style="Muted.TLabel")
         self.filter_info.pack(side="left", padx=(14, 0))
+        # Counters, on the right of the filter row
+        stats = ttk.Frame(filt)
+        stats.pack(side="right")
+        self.stat_labels = {}
+        for key, style in (("manual", "StatValue.TLabel"), ("checked", "StatValueAccent.TLabel"),
+                           ("total", "StatValue.TLabel")):
+            cell = ttk.Frame(stats)
+            cell.pack(side="right", padx=(22, 0))
+            value = ttk.Label(cell, text="0", style=style, anchor="e")
+            value.pack(anchor="e")
+            ttk.Label(cell, text=t(f"stat_{key}"), style="StatCaption.TLabel").pack(anchor="e")
+            self.stat_labels[key] = value
         self.filter_var.trace_add("write", lambda *_a: self._apply_filter())
         self.filter_entry.bind("<Escape>", lambda _e: self._clear_filter())
         self.filter_entry.bind("<Return>", lambda _e: self._focus_list())
@@ -253,6 +264,8 @@ class App:
         self.menu = tk.Menu(root, tearoff=False)
         self.menu.add_command(label=t("menu_view"), command=self._view_selected)
         self.menu.add_command(label=t("menu_open_folder"), command=self._open_folder_selected)
+        self.menu.add_separator()
+        self.menu.add_command(label=t("menu_forget_found"), command=self._forget_found_selected)
 
         # Footer: legend; hint and progress --------------------------------------------
         footer = ttk.Frame(body)
@@ -286,8 +299,8 @@ class App:
         """Colors that depend on the light / dark theme."""
         p = theme.current()
         self.palette = p
-        self.tree.tag_configure("checked", background=p.row_checked, foreground=p.fg)
-        self.tree.tag_configure("displays", background=p.row_displays, foreground=p.fg)
+        self.tree.tag_configure("checked", background=p.row_checked, foreground=p.row_fg_checked or p.fg)
+        self.tree.tag_configure("displays", background=p.row_displays, foreground=p.row_fg_displays or p.fg)
         self.tree.tag_configure("disabled", background=p.row_disabled, foreground=p.fg_disabled)
         self.tree.tag_configure("normal", background=p.row_normal, foreground=p.fg)
         colors = {"checked": (p.row_checked, p.mark_checked), "normal": (p.row_normal, p.mark_normal),
@@ -297,6 +310,20 @@ class App:
             self.swatches[key] = theme.swatch(*colors[key], size=18)
             label.configure(image=self.swatches[key])
         theme.style_title_bar(self.root, p.mode)
+        self._draw_rainbow()
+
+    def _draw_rainbow(self, _event=None) -> None:
+        """Gradient line under the header (themes that have it)."""
+        p = theme.current()
+        if not p.rainbow:
+            self.rainbow.grid_remove()
+            return
+        self.rainbow.grid()
+        w = max(self.rainbow.winfo_width(), 2)
+        self._rainbow_img = theme.gradient_line(w, 3)
+        self.rainbow.delete("all")
+        self.rainbow.configure(background=p.bg)
+        self.rainbow.create_image(0, 0, image=self._rainbow_img, anchor="nw")
 
     def _change_theme(self) -> None:
         name = self.theme_var.get()
@@ -332,6 +359,11 @@ class App:
     def _aspect_ratio(self) -> float:
         return ASPECTS[max(self.aspect_combo.current(), 0)][0]
 
+    def _aspect_changed(self) -> None:
+        self._save_settings()
+        for iid in self.entries:
+            self._render_row(iid)
+
     def _save_settings(self) -> None:
         self.settings.ini_path = self.ini_var.get().strip()
         self.settings.tables_dir = self.dir_var.get().strip()
@@ -347,6 +379,15 @@ class App:
 
     def _manual(self, e: TableEntry) -> ManualPosition | None:
         return self.settings.get_manual(e.b2s_path) if e.b2s_path else None
+
+    def _found(self, iid: str) -> ManualPosition | None:
+        """The found position, if it was found with the current aspect ratio."""
+        found = self.found.get(iid)
+        return found[0] if found is not None and found[1] == self._aspect_ratio() else None
+
+    def _position(self, iid: str) -> ManualPosition | None:
+        """The position to write: the manual one, else the found one."""
+        return self._manual(self.entries[iid]) or self._found(iid)
 
     def _status_text(self, iid: str) -> str:
         if iid in self.status_override:
@@ -371,9 +412,15 @@ class App:
             else:
                 parts.append(t("status_other") if self.scanned_with_ini else t("status_other_no_ini"))
         manual = self._manual(e)
+        found = self._found(iid)
         if manual is not None:
             r = manual.rect
             parts.append(t("status_manual", x=r.x, y=r.y, w=r.w, h=r.h))
+        elif found is not None:
+            r = found.rect
+            parts.append(t("status_found", x=r.x, y=r.y, w=r.w, h=r.h))
+        elif self.checked.get(iid):
+            parts.append(t("status_no_position"))
         return " · ".join(parts)
 
     def _rel_path(self, e: TableEntry) -> str:
@@ -391,22 +438,30 @@ class App:
             mark, tag = DISABLED_MARK, "disabled"
         elif self.checked.get(iid):
             mark, tag = CHECKED_MARK, "checked"
-        elif e.b2s.has_displays:
+        elif e.b2s.has_displays or iid in self.narrow:
             mark, tag = UNCHECKED_MARK, "displays"
         else:
             mark, tag = UNCHECKED_MARK, "normal"
         self.tree.item(iid, values=(mark, e.name, self._rel_path(e), e.rom or "—", self._status_text(iid)), tags=(tag,))
 
     def _populate(self, entries: list[TableEntry], checked: list[bool] | None = None,
-                  statuses: list[str | None] | None = None) -> None:
+                  statuses: list[str | None] | None = None, found: list[Found | None] | None = None,
+                  narrow: list[bool] | None = None) -> None:
         """Fills the list: after a scan (default check marks), or from the saved session."""
-        self.tree.delete(*self.tree.get_children())
+        # All the rows, also those hidden by the filter (detached: not children of the root)
+        self.tree.delete(*[iid for iid in self.entries if self.tree.exists(iid)])
         self.entries.clear()
         self.checked.clear()
         self.status_override.clear()
+        self.found.clear()
+        self.narrow.clear()
         for i, e in enumerate(entries):
             iid = f"t{i}"
             self.entries[iid] = e
+            if found is not None and found[i] is not None and e.selectable:
+                self.found[iid] = found[i]
+            if narrow is not None and narrow[i]:
+                self.narrow.add(iid)
             if checked is not None:
                 self.checked[iid] = checked[i] and e.selectable
             else:
@@ -493,7 +548,8 @@ class App:
             if session.sort_col in COLUMNS:
                 self.sort_state = (session.sort_col, session.sort_desc)
             self.filter_var.set(session.filter)
-            self._populate(session.entries, session.checked, session.statuses)
+            self._populate(session.entries, session.checked, session.statuses, session.found or None,
+                           session.narrow or None)
             self.progress.configure(maximum=1, value=0)
             self.progress_label.configure(text=t("session_loaded", n=len(session.entries),
                                                  date=session.scanned_at or "?"))
@@ -501,6 +557,8 @@ class App:
 
     def _session_changed(self) -> None:
         """Saves the session shortly after a change (several changes in a row: one write)."""
+        for editor in list(self.editors):  # its counter and buttons follow the list
+            editor.refresh_table()
         if not self._session_ready:
             return
         if self._session_job is not None:
@@ -517,6 +575,8 @@ class App:
             checked=[bool(self.checked.get(i)) for i in order],
             # Not applied yet ("queued") is not a state to keep
             statuses=[None if self.status_override.get(i) == queued else self.status_override.get(i) for i in order],
+            found=[self.found.get(i) for i in order],
+            narrow=[i in self.narrow for i in order],
             sort_col=self.sort_state[0], sort_desc=self.sort_state[1], filter=self.filter_var.get())
         try:
             session.save()
@@ -670,14 +730,28 @@ class App:
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         self.menu.entryconfigure(0, state="normal" if self._can_view(self.entries[iid]) else "disabled")
+        self.menu.entryconfigure(3, state="normal" if iid in self.found and not self._busy() else "disabled")
         self.menu.tk_popup(event.x_root, event.y_root)
+
+    def _forget_found_selected(self) -> None:
+        """Drops the found position: 'Find DMD positions' will search it again."""
+        iid = self._selected_iid()
+        if iid is None or self._busy() or self.found.pop(iid, None) is None:
+            return
+        self._render_row(iid)
+        self._refresh_summary()
 
     def _selected_iid(self) -> str | None:
         sel = self.tree.selection()
         return sel[0] if len(sel) == 1 else None
 
+    @staticmethod
+    def _viewable(e: TableEntry) -> bool:
+        """Has a score view image to show in the editor."""
+        return e.b2s_path is not None and e.b2s.has_dmd_image and not e.b2s.error
+
     def _can_view(self, e: TableEntry) -> bool:
-        return e.b2s_path is not None and e.b2s.has_dmd_image and not e.b2s.error and not self._busy()
+        return self._viewable(e) and not self._busy()
 
     def _update_view_button(self) -> None:
         iid = self._selected_iid()
@@ -707,28 +781,10 @@ class App:
         if iid is None or not self._can_view(self.entries[iid]):
             messagebox.showinfo(t("app_title"), t("err_select_table"), parent=self.root)
             return
-        e = self.entries[iid]
-        path = e.b2s_path
-
-        def on_save(manual: ManualPosition) -> None:
-            self.settings.set_manual(path, manual)
-            self._save_settings()
-            if self.entries.get(iid) is e:
-                self.status_override.pop(iid, None)
-                self.checked[iid] = True  # saved to be applied
-                self._render_row(iid)
-                self._refresh_summary()
-
-        def on_reset() -> None:
-            self.settings.clear_manual(path)
-            self._save_settings()
-            if self.entries.get(iid) is e:
-                self.status_override.pop(iid, None)
-                self._render_row(iid)
-                self._refresh_summary()
-
-        editor = PositionEditor(self.root, e.name, path, self._aspect_ratio(), self._manual(e), on_save, on_reset,
-                                on_close=lambda: self.editors.discard(editor))
+        if self.editors:  # one editor: it moves to this table
+            next(iter(self.editors)).go_to(iid)
+            return
+        editor = PositionEditor(self.root, _EditorNav(self), iid)
         self.editors.add(editor)
 
     ###########################################################################
@@ -740,7 +796,7 @@ class App:
     def _set_busy(self, busy: bool) -> None:
         self.running = busy
         state = "disabled" if busy else "normal"
-        for w in (self.scan_btn, self.apply_btn, self.all_btn, self.none_btn, self.cand_btn, self.ini_btn,
+        for w in (self.scan_btn, self.find_btn, self.apply_btn, self.all_btn, self.none_btn, self.cand_btn, self.ini_btn,
                   self.ini_clear_btn, self.dir_btn, self.ini_entry, self.dir_entry, self.backup_check):
             w.configure(state=state)
         self.aspect_combo.configure(state="disabled" if busy else "readonly")
@@ -787,9 +843,14 @@ class App:
         if not tables_dir or not os.path.isdir(tables_dir):
             messagebox.showerror(t("err_title"), t("err_no_tables_dir"), parent=self.root)
             return
-        if self.entries and not messagebox.askyesno(t("rescan_title"), t("rescan_confirm"), parent=self.root,
-                                                    icon="warning", default="no"):
+        has_data = bool(self.entries or self.settings.manual_positions)
+        if has_data and not messagebox.askyesno(t("rescan_title"), t("rescan_confirm"), parent=self.root,
+                                                icon="warning", default="no"):
             return
+        for editor in list(self.editors):  # the list is replaced: the editor goes with it
+            editor.close()
+        if self.editors:
+            return  # unsaved changes kept
         ini = None
         ini_path = self.ini_var.get().strip()
         if ini_path:  # optional: without it no table is checked automatically
@@ -803,10 +864,18 @@ class App:
                     return
             elif not messagebox.askyesno(t("err_title"), t("err_ini_missing", path=ini_path), parent=self.root):
                 return
+        self._reset_all()
         self._save_settings()
         self.progress.configure(value=0, maximum=1)
         self.progress_label.configure(text=t("listing"))
         self._start(self._scan_worker, tables_dir, ini)
+
+    def _reset_all(self) -> None:
+        """A new scan starts from scratch, as on the first run: the list, check marks, statuses,
+        found and manual positions are dropped (the folders and options are kept)."""
+        self.settings.manual_positions.clear()
+        self.filter_var.set("")
+        self._populate([])
 
     def _scan_worker(self, tables_dir: str, ini: DmdDeviceIni | None) -> None:
         try:
@@ -838,12 +907,75 @@ class App:
 
     def _ev_failed(self, message: str) -> None:
         self._set_busy(False)
-        for iid, text in list(self.status_override.items()):
-            if text == t("status_queued"):
-                del self.status_override[iid]
-                self._render_row(iid)
+        self._clear_queued()
         self.progress_label.configure(text=t("ready"))
         messagebox.showerror(t("err_title"), message, parent=self.root)
+
+    # Find DMD positions ---------------------------------------------------------
+
+    def _find(self) -> None:
+        if self._busy():
+            messagebox.showinfo(t("app_title"), t("busy"), parent=self.root)
+            return
+        items = [iid for iid, v in self.checked.items() if v and self.entries[iid].selectable]
+        if not items:
+            messagebox.showinfo(t("app_title"), t("err_none_checked"), parent=self.root)
+            return
+        # A table that already has a position (found, or set by hand) is not searched again
+        todo = [iid for iid in items if self._position(iid) is None]
+        skipped = len(items) - len(todo)
+        if not todo:
+            messagebox.showinfo(t("find_title"), t("find_nothing", n=skipped), parent=self.root)
+            return
+        replacing = sum(1 for iid in todo if self.entries[iid].b2s.has_displays)
+        n_hidden = sum(1 for iid in todo if not self._matches(self.entries[iid]))
+        text = t("find_confirm", n=len(todo),
+                 displays=t("find_displays", n=replacing) if replacing else "",
+                 skipped=t("find_skipped", n=skipped) if skipped else "",
+                 hidden=t("confirm_hidden", n=n_hidden) if n_hidden else "")
+        if not messagebox.askyesno(t("find_title"), text, parent=self.root):
+            return
+        self._save_settings()
+        for iid in todo:
+            self.status_override[iid] = t("status_queued")
+            self._render_row(iid)
+        self.progress.configure(maximum=len(todo), value=0)
+        aspect = self._aspect_ratio()
+        self._find_aspect = aspect
+        self._find_narrow = 0
+        jobs = [(iid, self.entries[iid].name, (self.entries[iid].b2s_path, aspect)) for iid in todo]
+        self._start(self._pool_worker, find_position, jobs, "found", "find_done", FindResult)
+
+    def _ev_found(self, iid: str, name: str, result: FindResult, done: int, n: int) -> None:
+        self.progress.configure(value=done)
+        self.progress_label.configure(text=t("finding", i=done, n=n, name=_short(name)))
+        if iid not in self.entries:
+            return
+        if result.error_code:
+            self.status_override[iid] = t("status_find_failed", error=error_text(result.error_code, result.error_detail))
+            if result.error_code == "too_narrow":
+                # Most likely not the DMD: unchecked, and shown in red
+                self.checked[iid] = False
+                self.narrow.add(iid)
+                self._find_narrow += 1
+        else:
+            self.found[iid] = (result.position, self._find_aspect)
+            self.narrow.discard(iid)
+            self.status_override.pop(iid, None)
+        self._render_row(iid)
+        self._refresh_summary()
+
+    def _ev_find_done(self, ok: int, failed: int, errors: list[tuple[str, str]], cancelled: bool) -> None:
+        self._set_busy(False)
+        self._clear_queued()
+        summary = t("find_cancelled" if cancelled else "find_done", ok=ok, failed=failed)
+        self.progress_label.configure(text=summary)
+        extra = ""
+        if errors:
+            extra = "\n\n" + t("find_errors_hint")
+            if self._find_narrow:
+                extra += "\n" + t("find_narrow_hint", n=self._find_narrow)
+        self._show_result(summary, errors, extra=extra)
 
     # Apply --------------------------------------------------------------------
 
@@ -854,6 +986,15 @@ class App:
         items = [iid for iid, v in self.checked.items() if v and self.entries[iid].selectable]
         if not items:
             messagebox.showinfo(t("app_title"), t("err_none_checked"), parent=self.root)
+            return
+        missing = sorted((iid for iid in items if self._position(iid) is None),
+                         key=lambda i: self.entries[i].name.lower())
+        if missing:
+            names = [f"• {self.entries[i].name}" for i in missing[:15]]
+            if len(missing) > 15:
+                names.append(t("result_more", n=len(missing) - 15))
+            messagebox.showwarning(t("missing_title"), t("missing_positions", n=len(missing), names="\n".join(names)),
+                                   parent=self.root)
             return
         replacing = sum(1 for iid in items if self.entries[iid].b2s.has_displays)
         manuals = {iid: self._manual(self.entries[iid]) for iid in items}
@@ -873,34 +1014,40 @@ class App:
             self.status_override[iid] = t("status_queued")
             self._render_row(iid)
         self.progress.configure(maximum=len(items), value=0)
-        jobs = [(iid, self.entries[iid].b2s_path, self.entries[iid].name, manuals[iid]) for iid in items]
-        self._start(self._apply_worker, jobs, self._aspect_ratio(), backup)
+        self._job_manual = {iid: manuals[iid] is not None for iid in items}
+        # Always the position already known (manual or found): nothing is detected here
+        jobs = [(iid, self.entries[iid].name, (self.entries[iid].b2s_path, self._aspect_ratio(), backup,
+                                               manuals[iid] or self._found(iid)))
+                for iid in items]
+        self._start(self._pool_worker, process_b2s, jobs, "applied", "apply_done", ApplyResult)
 
-    def _apply_worker(self, jobs, aspect: float, backup: bool) -> None:
+    def _pool_worker(self, fn, jobs, event: str, done_event: str, result_cls) -> None:
+        """Runs fn(*args) for each (iid, name, args) job in worker processes,
+        posting (event, iid, name, result, done, n) for each one and
+        (done_event, ok, failed, errors, cancelled) at the end."""
         ok = failed = done = 0
         errors: list[tuple[str, str]] = []
         n = len(jobs)
         try:
             with concurrent.futures.ProcessPoolExecutor(max_workers=min(_max_workers(), n)) as pool:
-                futures = {pool.submit(process_b2s, path, aspect, backup, manual): (iid, name, manual is not None)
-                           for iid, path, name, manual in jobs}
+                futures = {pool.submit(fn, *args): (iid, name) for iid, name, args in jobs}
                 pending = set(futures)
                 while pending:
                     finished, pending = concurrent.futures.wait(pending, timeout=0.2,
                                                                 return_when=concurrent.futures.FIRST_COMPLETED)
                     for fut in finished:
-                        iid, name, is_manual = futures[fut]
+                        iid, name = futures[fut]
                         done += 1
                         try:
-                            result: ApplyResult = fut.result()
+                            result = fut.result()
                         except Exception as e:  # worker crashed
-                            result = ApplyResult(path="", error_code="unexpected", error_detail=f"{type(e).__name__}: {e}")
+                            result = result_cls(path="", error_code="unexpected", error_detail=f"{type(e).__name__}: {e}")
                         if result.error_code:
                             failed += 1
                             errors.append((name, error_text(result.error_code, result.error_detail)))
                         else:
                             ok += 1
-                        self.events.put(("applied", iid, name, result, is_manual, done, n))
+                        self.events.put((event, iid, name, result, done, n))
                     if self.stop_event.is_set():
                         # Pending ones are dropped; running ones finish (their writes are atomic)
                         for fut in pending:
@@ -909,15 +1056,18 @@ class App:
         except Exception as e:
             self.events.put(("failed", f"{type(e).__name__}: {e}"))
             return
-        self.events.put(("apply_done", ok, failed, errors, self.stop_event.is_set()))
+        self.events.put((done_event, ok, failed, errors, self.stop_event.is_set()))
 
-    def _ev_applied(self, iid: str, name: str, result: ApplyResult, is_manual: bool, done: int, n: int) -> None:
+    def _ev_applied(self, iid: str, name: str, result: ApplyResult, done: int, n: int) -> None:
+        is_manual = self._job_manual.get(iid, False)
         self.progress.configure(value=done)
         self.progress_label.configure(text=t("applying", i=done, n=n, name=_short(name)))
         e = self.entries.get(iid)
         if e is None:
             return
         if result.error_code:
+            if result.error_code == "manual_mismatch" and not is_manual:
+                self.found.pop(iid, None)  # the image changed since: it has to be found again
             self.status_override[iid] = t("status_failed", error=error_text(result.error_code, result.error_detail))
         else:
             r = result.rect
@@ -927,23 +1077,112 @@ class App:
         self._render_row(iid)
         self._refresh_summary()
 
-    def _ev_apply_done(self, ok: int, failed: int, errors: list[tuple[str, str]], cancelled: bool) -> None:
-        self._set_busy(False)
-        # Rows never started (cancelled) get their normal status back
+    def _clear_queued(self) -> None:
+        """Rows never started (cancelled) get their normal status back."""
         for iid, text in list(self.status_override.items()):
             if text == t("status_queued"):
                 del self.status_override[iid]
                 self._render_row(iid)
+
+    def _ev_apply_done(self, ok: int, failed: int, errors: list[tuple[str, str]], cancelled: bool) -> None:
+        self._set_busy(False)
+        for editor in self.editors:  # the files changed
+            editor.clear_cache()
+        self._clear_queued()
         summary = t("apply_cancelled" if cancelled else "apply_done", ok=ok, failed=failed)
         self.progress_label.configure(text=summary)
+        self._show_result(summary, errors)
+
+    def _show_result(self, summary: str, errors: list[tuple[str, str]], extra: str = "") -> None:
         if errors:
             lines = [f"• {name}: {err}" for name, err in errors[:15]]
             if len(errors) > 15:
                 lines.append(t("result_more", n=len(errors) - 15))
-            summary += "\n\n" + t("result_errors") + "\n" + "\n".join(lines)
+            summary += "\n\n" + t("result_errors") + "\n" + "\n".join(lines) + extra
             messagebox.showwarning(t("result_title"), summary, parent=self.root)
         else:
             messagebox.showinfo(t("result_title"), summary, parent=self.root)
+
+
+class _EditorNav:
+    """The editor's view of the main list: the tables that can be shown, in the
+    list's order and with its filter, and what saving in the editor does."""
+
+    def __init__(self, app: App):
+        self.app = app
+
+    def _keys(self) -> list[str]:
+        a = self.app
+        return [iid for iid in a.tree.get_children("") if a._viewable(a.entries[iid])]
+
+    def table(self, key: str) -> EditorTable | None:
+        a = self.app
+        e = a.entries.get(key)
+        if e is None or not a._viewable(e):
+            return None
+        keys = self._keys()
+        return EditorTable(key, e.name, e.b2s_path, a._manual(e), a._found(key), bool(a.checked.get(key)),
+                           keys.index(key) + 1 if key in keys else 0, len(keys))
+
+    def step(self, key: str, delta: int) -> str | None:
+        keys = self._keys()
+        if key in keys:
+            j = keys.index(key) + delta
+            return keys[j] if 0 <= j < len(keys) else None
+        if not keys:
+            return None
+        return keys[0] if delta > 0 else keys[-1]  # hidden by the filter: start from an end
+
+    def aspect_ratio(self) -> float:
+        return self.app._aspect_ratio()
+
+    def _changed(self, key: str, checked: bool | None) -> None:
+        a = self.app
+        a.status_override.pop(key, None)
+        if checked is not None:
+            a.checked[key] = checked
+        a._render_row(key)
+        a._refresh_summary()
+
+    def save_manual(self, key: str, position: ManualPosition) -> None:
+        a = self.app
+        a.settings.set_manual(a.entries[key].b2s_path, position)
+        a._save_settings()
+        a.narrow.discard(key)
+        self._changed(key, True)  # saved to be applied
+
+    def save_auto(self, key: str, position: ManualPosition) -> None:
+        """The automatic position, accepted as it is: kept as found, not as manual."""
+        a = self.app
+        a.found[key] = (position, a._aspect_ratio())
+        a.narrow.discard(key)
+        self._changed(key, True)
+
+    def reset_manual(self, key: str) -> None:
+        a = self.app
+        a.settings.clear_manual(a.entries[key].b2s_path)
+        a._save_settings()
+        self._changed(key, None)
+
+    def remove(self, key: str) -> None:
+        """No DMD for this table: forget its positions and uncheck it."""
+        a = self.app
+        a.settings.clear_manual(a.entries[key].b2s_path)
+        a._save_settings()
+        a.found.pop(key, None)
+        a.narrow.discard(key)
+        self._changed(key, False)
+
+    def shown(self, key: str) -> None:
+        """The main list follows the editor."""
+        tree = self.app.tree
+        if tree.exists(key) and tree.parent(key) == "" and key in tree.get_children(""):
+            tree.selection_set(key)
+            tree.focus(key)
+            tree.see(key)
+
+    def closed(self) -> None:
+        self.app.editors.clear()
 
 
 def ensure_tcl_tk() -> None:

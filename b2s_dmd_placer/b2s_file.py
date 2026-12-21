@@ -34,6 +34,9 @@ from .detect import DEFAULT_ASPECT_RATIO, Rect, luminance, search_dmd_sub_frame
 
 GLASS_ROUGHNESS = "0.1"
 BACKUP_SUFFIX = ".bak"
+# A found DMD area narrower than this fraction of the image width is taken as a
+# false positive (a dark gap of the artwork, not the DMD window)
+MIN_WIDTH_FRACTION = 0.5
 
 
 class B2SError(Exception):
@@ -58,6 +61,26 @@ def is_score_view_dmd(element: bytes) -> bool:
     start_tag = element[:element.find(b">") + 1]
     m = _TARGET_ATTR_RE.search(start_tag)
     return m is not None and m.group(2).lower() == b"scoreview"
+
+
+_POSITION_ATTR_RE = re.compile(rb"""\b([XYWH])\s*=\s*(["'])\s*(-?\d+)\s*\2""")
+
+
+def existing_score_view_rect(data: bytes) -> Rect | None:
+    """The area of the first score view <DMD> of the <Displays> section of a
+    .directb2s, or None when there is none (or it has no valid X, Y, W, H)."""
+    block = _DISPLAYS_BLOCK_RE.search(data)
+    if block is None or not block.group(2):
+        return None
+    for m in _DMD_ELEMENT_RE.finditer(block.group(2)):
+        element = m.group(0).lstrip()
+        if not is_score_view_dmd(element):
+            continue
+        start_tag = element[:element.find(b">") + 1]
+        values = {name.decode(): int(value) for name, _q, value in _POSITION_ATTR_RE.findall(start_tag)}
+        if all(k in values for k in "XYWH") and values["W"] > 0 and values["H"] > 0:
+            return Rect(values["X"], values["Y"], values["W"], values["H"])
+    return None
 
 
 def _check_encoding(data: bytes) -> None:
@@ -256,9 +279,55 @@ def load_dmd_image(path: str) -> Image.Image:
     return extract_dmd_image(data)
 
 
+def load_score_view(path: str) -> tuple[Image.Image, Rect | None]:
+    """Reads the score view image of a .directb2s, and the area of the score
+    view DMD it already has (None when it has none, or it is not inside the image)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    _check_encoding(data)
+    image = extract_dmd_image(data)
+    r = existing_score_view_rect(data)
+    if r is not None and (r.x < 0 or r.y < 0 or r.x + r.w > image.width or r.y + r.h > image.height):
+        r = None
+    return image, r
+
+
 def detect_on_image(image: Image.Image, aspect_ratio: float = DEFAULT_ASPECT_RATIO) -> Rect:
     """The plugin's DMD detection on an already decoded score view image."""
     rect = search_dmd_sub_frame(image_luminance(image), aspect_ratio)
     if rect.empty:
         raise B2SError("not_detected")
     return rect
+
+
+def check_found_width(rect: Rect, image_w: int) -> None:
+    """Refuses a found area narrower than half the image (a likely false positive)."""
+    if rect.w < image_w * MIN_WIDTH_FRACTION:
+        raise B2SError("too_narrow", f"{rect.w} px, image {image_w} px")
+
+
+@dataclass
+class FindResult:
+    path: str
+    position: ManualPosition | None = None  # the detected area, with the image size
+    error_code: str | None = None
+    error_detail: str = ""
+
+
+def find_position(path: str, aspect_ratio: float = DEFAULT_ASPECT_RATIO) -> FindResult:
+    """Detects the DMD area of a .directb2s without changing the file (an
+    existing <Displays> section is ignored). Never raises: errors are returned
+    in the result. Runs in worker processes."""
+    result = FindResult(path=path)
+    try:
+        image = load_dmd_image(path)
+        rect = detect_on_image(image, aspect_ratio)
+        check_found_width(rect, image.width)
+        result.position = ManualPosition(rect, image.width, image.height)
+    except B2SError as e:
+        result.error_code, result.error_detail = e.code, e.detail
+    except OSError as e:
+        result.error_code, result.error_detail = "io", str(e)
+    except Exception as e:  # unexpected: reported, never crashes the batch
+        result.error_code, result.error_detail = "unexpected", f"{type(e).__name__}: {e}"
+    return result

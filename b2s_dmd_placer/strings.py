@@ -10,6 +10,7 @@ TEXT: dict[str, str] = {
     "theme_system": "Theme: system",
     "theme_light": "Theme: light",
     "theme_dark": "Theme: dark",
+    "theme_blue": "Theme: blue",
     "settings": "Settings",
     "ini_path": "DmdDevice.ini file",
     "ini_path_hint": "Optional · its tables are checked",
@@ -23,6 +24,7 @@ TEXT: dict[str, str] = {
     "aspect_8": "8:1 (128×16)",
     "backup": "Keep a backup (.directb2s.bak)",
     "scan": "Scan tables",
+    "find": "Find DMD positions",
     "apply": "Apply changes",
     "cancel": "Cancel",
     "view_position": "View / edit position…",
@@ -35,9 +37,9 @@ TEXT: dict[str, str] = {
     "col_rom": "ROM",
     "col_status": "Status",
     "legend_checked": "Will be modified",
-    "legend_normal": "Not checked (can be checked by hand)",
-    "legend_displays": "Already has a score view DMD (checking it replaces it)",
-    "legend_disabled": "Can't be modified (no directb2s or no score view image)",
+    "legend_normal": "Not checked",
+    "legend_displays": "Already has a score view DMD, or the DMD found is too small",
+    "legend_disabled": "Can't be modified (no directb2s / no score view image)",
     "hint": "Click the ✓ column or press Space to check / uncheck  ·  Right click a table for more",
     "stat_total": "tables",
     "stat_checked": "checked",
@@ -53,12 +55,31 @@ TEXT: dict[str, str] = {
     "scan_done_no_ini": "Scan finished: {n} tables (no DmdDevice.ini: none checked automatically).",
     "session_loaded": "Last list loaded: {n} tables (scanned {date}). Scan again to refresh it.",
     "rescan_title": "Scan the tables again",
-    "rescan_confirm": "The list will be reloaded from the files.\n\n"
-                      "Check marks and statuses not applied to the directb2s files yet will be lost "
-                      "(manual positions are kept).\n\nScan again?",
+    "rescan_confirm": "Scanning starts from scratch, as on the first run: the list, check marks, statuses, "
+                      "found positions and manual positions saved so far will be deleted.\n\n"
+                      "The folders and options are kept, and changes already applied to the directb2s "
+                      "files are not undone.\n\nScan again?",
     "scan_cancelled": "Scan cancelled.",
     "listing": "Looking for tables…",
     "applying": "Modifying {i}/{n}: {name}",
+    "finding": "Finding the DMD position {i}/{n}: {name}",
+    "find_done": "Positions found: {ok}, not found: {failed}.",
+    "find_cancelled": "Cancelled: {ok} positions found, {failed} not found.",
+    "find_title": "Find DMD positions",
+    "find_confirm": "The DMD position of {n} checked tables will be found automatically, "
+                    "from the score view image of their directb2s.\n{displays}{skipped}{hidden}\n"
+                    "Nothing is written to the directb2s files until 'Apply changes'.\n\nContinue?",
+    "find_displays": "\n{n} of them already have a score view DMD in their directb2s: "
+                     "their position will be found again (the existing one is not used).\n",
+    "find_skipped": "\n{n} checked tables already have a position (found or manual) and are skipped.\n",
+    "find_nothing": "All the checked tables ({n}) already have a position (found or manual).",
+    "find_errors_hint": "Set their position by hand with 'View / edit position…'.",
+    "find_narrow_hint": "{n} of them, where the area found is too small, have been unchecked (shown in red).",
+    "missing_title": "Tables without a DMD position",
+    "missing_positions": "{n} checked tables have no DMD position yet:\n\n{names}\n\n"
+                         "Press 'Find DMD positions' first. Where the position can't be found, "
+                         "set it by hand with 'View / edit position…', or uncheck the table.\n\n"
+                         "Nothing has been changed.",
     "apply_done": "Finished: {ok} modified, {failed} failed.",
     "apply_cancelled": "Cancelled: {ok} modified, {failed} failed.",
     "status_no_b2s": "No directb2s file",
@@ -70,6 +91,9 @@ TEXT: dict[str, str] = {
     "status_other_no_ini": "No DmdDevice.ini",
     "status_no_rom": "The table sets no ROM",
     "status_manual": "Manual position X={x} Y={y} W={w} H={h}",
+    "status_found": "Position found X={x} Y={y} W={w} H={h}",
+    "status_no_position": "Position not found yet",
+    "status_find_failed": "Position not found: {error}",
     "status_done": "Modified: X={x} Y={y} W={w} H={h}",
     "status_done_manual": "Modified (manual position): X={x} Y={y} W={w} H={h}",
     "status_failed": "Error: {error}",
@@ -79,9 +103,10 @@ TEXT: dict[str, str] = {
     "err_no_dmd_image": "no score view image",
     "err_bad_image": "the score view image can't be read",
     "err_not_detected": "no DMD area detected on the image",
+    "err_too_narrow": "the area found is narrower than half the image, probably not the DMD",
     "err_invalid_source": "the directb2s is not valid XML",
     "err_invalid_result": "invalid result; nothing saved",
-    "err_manual_mismatch": "the manual position doesn't fit the score view image any more; reset it",
+    "err_manual_mismatch": "the saved position doesn't fit the score view image any more; find or set it again",
     "err_io": "read/write error",
     "err_unexpected": "unexpected error",
     "err_title": "Error",
@@ -104,28 +129,59 @@ TEXT: dict[str, str] = {
     "quit_busy": "An operation is running. Cancel it and quit?",
     "menu_view": "View / edit position…",
     "menu_open_folder": "Open folder",
+    "menu_forget_found": "Forget found position",
     # Position editor
     "editor_title": "DMD position — {name}",
     "editor_heading": "DMD position",
     "editor_loading": "Reading the score view image…",
-    "editor_detecting": "Detecting the DMD area…",
-    "editor_help": "Drag the red rectangle to move it, drag its handles to resize it. "
-                   "Arrow keys move it by 1 pixel (Shift: 10). The blue dashed rectangle is the automatic detection. "
-                   "Save keeps it as this table's manual position, used instead of the detection, and closes. Esc closes.",
+    "editor_calculating": "Calculating the automatic position…",
+    "editor_calculated": "Automatic position calculated: Save to accept it (and check the table), "
+                         "or adjust it first.",
+    "editor_not_calculated": "This table has no position yet: press Calculate automatic position, "
+                             "or Next table to skip it.",
+    "editor_help": "Drag the red rectangle to move it, drag its handles to resize it; arrow keys move it by "
+                   "1 pixel (Shift: 10). Each table shows the position it already has (manual, found by 'Find DMD "
+                   "positions', or already in the directb2s); nothing is calculated until you press Calculate "
+                   "automatic position. Save (Ctrl+S) checks the table: a position moved by hand is kept as manual, "
+                   "an automatic one untouched stays automatic. Remove DMD is for backglasses that shouldn't have "
+                   "one: Save then unchecks the table. Previous / Next (Page Up / Page Down) go through the tables "
+                   "of the list, in its order and filter. Esc closes.",
     "editor_keep_ratio": "Keep the DMD aspect ratio",
     "editor_save": "Save",
-    "editor_reset": "Reset to automatic",
+    "editor_calc": "Calculate automatic position",
     "editor_close": "Close",
-    "editor_state_auto": "Automatic (detected)",
-    "editor_state_manual": "Manual position: used instead of the detection",
+    "editor_prev": "◀  Previous table",
+    "editor_next": "Next table  ▶",
+    "editor_counter": "Table {i} of {n}",
+    "editor_counter_out": "Not in the list now ({n} tables)",
+    "editor_checked": "Checked",
+    "editor_unchecked": "Not checked",
+    "editor_saved_manual": "Saved as a manual position: the table is checked.",
+    "editor_saved_auto": "Automatic position accepted: the table is checked.",
+    "editor_removed_saved": "DMD removed: the table forgot its positions and is unchecked.",
+    "editor_state_removed_saved": "DMD removed",
+    "editor_unsaved_nav": "The position of this table has unsaved changes.\n\nSave them before moving on?\n\n"
+                          "Yes: save and continue  ·  No: discard them and continue  ·  Cancel: stay",
+    "editor_remove": "Remove DMD",
+    "editor_removed": "DMD removed. Save to forget this table's positions and uncheck it "
+                      "(Calculate automatic position brings a rectangle back).",
+    "editor_state_removed": "DMD removed, not saved",
+    "editor_state_calculated": "Calculated, not saved",
+    "editor_state_calculating": "Calculating…",
+    "editor_state_none": "No position yet",
+    "editor_state_found": "Automatic position (found)",
+    "editor_state_file": "Already in the directb2s",
+    "editor_state_manual": "Manual position: used instead of the automatic one",
     "editor_state_modified": "Modified, not saved",
     "editor_image": "Image {w}×{h}",
     "editor_unsaved_title": "Unsaved changes",
     "editor_unsaved": "The position has unsaved changes.\n\nClose without saving them?",
-    "editor_reset_confirm": "Forget the manual position of this table and use the automatic detection again?",
+    "editor_calc_confirm": "Forget the manual position of this table and calculate the automatic one?",
     "editor_no_detection": "Automatic detection found no DMD area: place the rectangle by hand.",
+    "editor_too_narrow": "Automatic detection only found an area narrower than half the image ({w} px of {iw} px), "
+                         "probably not the DMD: place the rectangle by hand.",
     "editor_mismatch": "The saved manual position was set on a {mw}×{mh} image, but the image is now {w}×{h}: "
-                       "it can't be used. Adjust and save the position again, or reset it.",
+                       "it can't be used. Press Calculate automatic position, adjust it and save it.",
     "filetype_ini": "INI files",
     "filetype_all": "All files",
 }
@@ -139,4 +195,4 @@ def t(key: str, **kwargs) -> str:
 def error_text(code: str | None, detail: str = "") -> str:
     key = f"err_{code}"
     text = TEXT.get(key, code or "")
-    return f"{text} ({detail})" if detail and code in ("io", "unexpected", "bad_image", "invalid_source") else text
+    return f"{text} ({detail})" if detail and code in ("io", "unexpected", "bad_image", "invalid_source", "too_narrow") else text
